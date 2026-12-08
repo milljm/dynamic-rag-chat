@@ -1,9 +1,14 @@
 """ Model Orchestration """
 import re
 from langchain_openai import ChatOpenAI
-from .chat_utils import ChatOptions, RAGTag, reasoning_effort  # Type hints
-from .sd_client import sd_enabled
-from .think_tags import install_reasoning_patches
+try:
+    from .chat_utils import ChatOptions, RAGTag, reasoning_effort  # Type hints
+    from .sd_client import sd_enabled
+    from .think_tags import install_reasoning_patches
+except ImportError:  # loaded as a top-level module (test harness)
+    from chat_utils import ChatOptions, RAGTag, reasoning_effort  # Type hints
+    from sd_client import sd_enabled
+    from think_tags import install_reasoning_patches
 
 install_reasoning_patches()
 
@@ -69,6 +74,26 @@ class Orchestration():
         'coding': 'coder_reasoning_effort',
         'structured': 'structured_reasoning_effort',
         'general': 'general_reasoning_effort',
+    }
+
+    # Tagger vocabulary (tagging_human.md §6) is deliberately opaque so the
+    # light LLM must classify from the route descriptions alone. The emitted
+    # IDs map onto the internal role keys here; legacy semantic names still
+    # route so old prompts/logs never break. type_3 is reserved for vision —
+    # the tagger is told never to emit it.
+    _MODE_ALIASES = {
+        'type_1': 'general',
+        'type_2': 'casual',
+        'type_3': 'vision',
+        'type_4': 'coding',
+        'type_5': 'structured',
+        # Legacy vocabulary from older prompts / stored tags. 'vision' was
+        # never a legal tagger output but the guard historically caught it.
+        'general': 'general',
+        'casual': 'casual',
+        'coding': 'coding',
+        'structured': 'structured',
+        'vision': 'vision',
     }
 
     def __init__(self, console, args: ChatOptions):
@@ -263,22 +288,27 @@ class Orchestration():
 
         return False
 
-    @staticmethod
-    def _extract_mode(meta_tags: list[RAGTag],
+    @classmethod
+    def _extract_mode(cls, meta_tags: list[RAGTag],
                       documents: dict | None = None)->str:
-        """Read assistant_mode from pre-processor tags (default general).
+        """Read assistant_mode from pre-processor tags → internal role key.
 
-        Vision is never a tagger decision — only attached pixels force it.
+        The tagger emits opaque IDs (type_1..type_5, see tagging_human.md §6)
+        so it must classify from the descriptions alone; ``_MODE_ALIASES``
+        translates them onto role keys. Unknown values fall back to the
+        general role. Vision is never a tagger decision — only attached
+        pixels force it.
         """
-        assistant_mode = 'general'
+        raw_mode = 'type_1'
         for tag in meta_tags:
             if tag.tag == 'assistant_mode':
-                assistant_mode = tag.content.lower()
-        if assistant_mode == 'vision' and not Orchestration._requires_vision(
+                raw_mode = str(tag.content).lower().strip()
+        route = cls._MODE_ALIASES.get(raw_mode, 'general')
+        if route == 'vision' and not Orchestration._requires_vision(
                 documents or {},
         ):
             return 'structured'
-        return assistant_mode
+        return route
 
     def _route_assistant(self, meta_tags, documents)->ChatOpenAI:
         """Pick agent / vision / tagged assistant model."""
