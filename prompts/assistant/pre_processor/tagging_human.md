@@ -64,12 +64,13 @@ If unclear, use ""
 assistant_mode: string
 Classify the primary interaction type in INPUT_TEXT
 Allowed values (choose exactly one):
-- general → definitions, explanations, factual questions (including live data)
-- casual → greetings, anything light weight and simple
-- coding → programming files, debugging, writing code, stack traces, refactoring, programming questions, programming languages
-- structured → file analysis, engineering, system design, deep arguments, architectural thinking, general analysis
+- type_1 → definitions, explanations, factual questions (including live data)
+- type_2 → greetings, light conversation
+- type_4 → programming files, debugging, writing code, stack traces, refactoring, programming questions, programming languages
+- type_5 → song, lyrics, poetic, philosophical, analysis, engineering, system design, deep arguments, architectural thinking
 
-Never output assistant_mode vision. The system routes the vision model only when pixels are actually attached this turn (see HAS_IMAGE if present).
+The type_N names are opaque IDs. Classify ONLY by the description after the arrow; never guess from the name itself.
+Never output assistant_mode type_3. Type_3 is vision, reserved by the system: the vision model routes only when pixels are actually attached this turn (see HAS_IMAGE if present).
 Never output multiple assistant_mode values
 assistant_mode must be exactly one of the allowed strings
 
@@ -110,26 +111,26 @@ HARD RULES (these win; do not score 1.0 to skip them):
 assistant_mode answers "What TYPE of interaction is this?"
 answer_confidence answers "Does my training data have a CURRENT answer?"
 
-A casual query about live data SHOULD trigger search. A general query about stable facts should NOT.
+A type_2 query about live data SHOULD trigger search. A type_1 query about stable facts should NOT.
 
 EXAMPLES (follow these exactly):
 - Input: "hi"
-  → assistant_mode: casual, answer_confidence: 0.95
+  → assistant_mode: type_2, answer_confidence: 0.95
 
 - Input: "what's the stock price right now?"
-  → assistant_mode: casual (or general), answer_confidence: 0.2
+  → assistant_mode: type_2 (or type_1), answer_confidence: 0.2
 
 - Input: "hi, what's the stock price right now?"
-  → assistant_mode: casual (or general), answer_confidence: 0.2
+  → assistant_mode: type_2 (or type_1), answer_confidence: 0.2
 
 - Input: "explain recursion to me"
-  → assistant_mode: general, answer_confidence: 0.9
+  → assistant_mode: type_1, answer_confidence: 0.9
 
 - Input: "thanks"
-  → assistant_mode: casual, answer_confidence: 0.95
+  → assistant_mode: type_2, answer_confidence: 0.95
 
 - Input: "what's the weather forecast for tomorrow?"
-  → assistant_mode: casual (or general), answer_confidence: 0.2
+  → assistant_mode: type_2 (or type_1), answer_confidence: 0.2
 
 # JSON SCHEMA
 {
