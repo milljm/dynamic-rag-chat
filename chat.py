@@ -714,6 +714,10 @@ class Chat():
                 self.chat_branch = name
                 history['current'] = name
                 console.print(f'[green]Switched to :[/green] {name}', highlight=False)
+                # Scene + fable follow the branch now, not at the next turn.
+                context = getattr(self.session, 'context', None)
+                if context is not None:
+                    context.switch_ephemeral_branch(name)
             self.session.common.save_chat(history)
             return
         src = self.chat_branch
@@ -733,6 +737,9 @@ class Chat():
             context.fork_ephemeral_branch(
                 src, name, None if cut is None else cut // 2,
             )
+            # The fork is now the current branch — scene + fable follow
+            # immediately, not at the next turn.
+            context.switch_ephemeral_branch(name)
         self.session.renderer.clear_ooc()
         try:
             if cut is None:

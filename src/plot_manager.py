@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import threading
 from copy import deepcopy
 from typing import Any, Optional
 
@@ -120,6 +121,11 @@ class PlotManager:
         self.scene = scene
         self.debug = args.debug
         self.branch = 'story'
+        # Mirrors SceneManager: one cursor shared by the reply daemon and
+        # the front-ends' reset/fork/rewind handlers. The LLM calls in
+        # record() run unlocked; every read/apply/save of the fable is
+        # serialized so a reset can never interleave with a commit.
+        self._lock = threading.RLock()
         self.fable = self.load_fable()
 
     # ---------- naming / cleaning helpers ----------
@@ -272,32 +278,35 @@ class PlotManager:
 
     def load_fable(self) -> dict[str, Any]:
         """Load fable from disk, or start empty."""
-        os.makedirs(self.opts.vector_dir, exist_ok=True)
-        path = self._fable_file()
-        if os.path.exists(path):
-            try:
-                with open(path, 'r', encoding='utf-8') as handle:
-                    return self._normalize(json.load(handle))
-            except (OSError, TypeError, ValueError, json.JSONDecodeError):
-                pass
-        return self._empty()
+        with self._lock:
+            os.makedirs(self.opts.vector_dir, exist_ok=True)
+            path = self._fable_file()
+            if os.path.exists(path):
+                try:
+                    with open(path, 'r', encoding='utf-8') as handle:
+                        return self._normalize(json.load(handle))
+                except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                    pass
+            return self._empty()
 
     def save_fable(self, fable: Optional[dict[str, Any]] = None) -> None:
         """Save current fable state to disk."""
-        if fable is not None:
-            self.fable = fable
-        os.makedirs(self.opts.vector_dir, exist_ok=True)
-        with open(self._fable_file(), 'w', encoding='utf-8') as handle:
-            json.dump(self.fable, handle)
+        with self._lock:
+            if fable is not None:
+                self.fable = fable
+            os.makedirs(self.opts.vector_dir, exist_ok=True)
+            with open(self._fable_file(), 'w', encoding='utf-8') as handle:
+                json.dump(self.fable, handle)
 
     def set_branch(self, branch: str) -> None:
         """Switch fable files when the story branch changes."""
         name = (branch or 'story').strip() or 'story'
-        if name == self.branch:
-            return
-        self.save_fable()
-        self.branch = name
-        self.fable = self.load_fable()
+        with self._lock:
+            if name == self.branch:
+                return
+            self.save_fable()
+            self.branch = name
+            self.fable = self.load_fable()
 
     # ---------- turn ledger / rollback / fork (Rooted) ----------
 
@@ -342,29 +351,32 @@ class PlotManager:
         delete-last and edit-user so the director never again whispers
         about turns that no longer exist.
         """
-        turn = max(0, self._as_turn(turn))
-        turns = self._ledger()
-        eligible = [k for k in turns if k <= turn]
-        restored = deepcopy(turns[max(eligible)]) if eligible else self._empty()
-        restored['turns'] = {
-            str(k): deepcopy(v) for k, v in turns.items() if k <= turn
-        }
-        self.fable = restored
-        self.save_fable()
+        with self._lock:
+            turn = max(0, self._as_turn(turn))
+            turns = self._ledger()
+            eligible = [k for k in turns if k <= turn]
+            restored = deepcopy(turns[max(eligible)]) if eligible else self._empty()
+            restored['turns'] = {
+                str(k): deepcopy(v) for k, v in turns.items() if k <= turn
+            }
+            self.fable = restored
+            self.save_fable()
 
     def reset_branch(self) -> None:
         """Empty the current branch's fable (its history was reset)."""
-        self.fable = self._empty()
-        self.save_fable()
+        with self._lock:
+            self.fable = self._empty()
+            self.save_fable()
 
     def delete_branch(self, branch: str) -> None:
         """Drop a deleted branch's fable file. Best effort, never fatal."""
-        if not branch or branch == self.branch:
-            return
-        try:
-            os.remove(self._fable_file(branch))
-        except OSError:
-            pass
+        with self._lock:
+            if not branch or branch == self.branch:
+                return
+            try:
+                os.remove(self._fable_file(branch))
+            except OSError:
+                pass
 
     def fork_branch(self, src: str, name: str,
                     cut_turns: Optional[int] = None) -> None:
@@ -377,40 +389,41 @@ class PlotManager:
         and any loop planted after the cut dropped. Best effort, never
         fatal.
         """
-        if not name or name == src:
-            return
-        self.save_fable()
-        src_path = self._fable_file(src)
-        dst_path = self._fable_file(name)
-        if cut_turns is None:
-            if os.path.exists(src_path):
-                shutil.copyfile(src_path, dst_path)
-            return
-        if not os.path.exists(src_path):
-            return
-        try:
-            with open(src_path, 'r', encoding='utf-8') as handle:
-                data = json.load(handle)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            return
-        cut = max(0, int(cut_turns))
-        state = self._normalize(data)
-        pages = state.pop('turns', None) or {}
-        turns = {self._as_turn(k): v for k, v in pages.items()}
-        eligible = [k for k in turns if k <= cut]
-        restored = deepcopy(turns[max(eligible)]) if eligible else self._empty()
-        restored['turns'] = {
-            str(k): deepcopy(v) for k, v in turns.items() if k <= cut
-        }
-        restored['loops'] = [
-            loop for loop in restored.get('loops', [])
-            if self._as_turn(loop.get('planted_turn')) <= cut
-        ]
-        last = self._as_turn(restored.get('last_fabled_turn'))
-        restored['last_fabled_turn'] = min(last, cut) if last else cut
-        os.makedirs(self.opts.vector_dir, exist_ok=True)
-        with open(dst_path, 'w', encoding='utf-8') as handle:
-            json.dump(restored, handle)
+        with self._lock:
+            if not name or name == src:
+                return
+            self.save_fable()
+            src_path = self._fable_file(src)
+            dst_path = self._fable_file(name)
+            if cut_turns is None:
+                if os.path.exists(src_path):
+                    shutil.copyfile(src_path, dst_path)
+                return
+            if not os.path.exists(src_path):
+                return
+            try:
+                with open(src_path, 'r', encoding='utf-8') as handle:
+                    data = json.load(handle)
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                return
+            cut = max(0, int(cut_turns))
+            state = self._normalize(data)
+            pages = state.pop('turns', None) or {}
+            turns = {self._as_turn(k): v for k, v in pages.items()}
+            eligible = [k for k in turns if k <= cut]
+            restored = deepcopy(turns[max(eligible)]) if eligible else self._empty()
+            restored['turns'] = {
+                str(k): deepcopy(v) for k, v in turns.items() if k <= cut
+            }
+            restored['loops'] = [
+                loop for loop in restored.get('loops', [])
+                if self._as_turn(loop.get('planted_turn')) <= cut
+            ]
+            last = self._as_turn(restored.get('last_fabled_turn'))
+            restored['last_fabled_turn'] = min(last, cut) if last else cut
+            os.makedirs(self.opts.vector_dir, exist_ok=True)
+            with open(dst_path, 'w', encoding='utf-8') as handle:
+                json.dump(restored, handle)
 
     # ---------- the heavy prompt's hidden brief ----------
 
@@ -495,10 +508,21 @@ class PlotManager:
             )
         return self._parse_json(content)
 
-    def record(self, documents: dict) -> list[dict]:
+    # pylint: disable-next=too-many-branches  # one guard per fable step
+    def record(self, documents: dict,
+               still_valid=None) -> list[dict]:
         """Fable one turn: scribe the reply, then run the director.
 
         Runs on the reply-tagging daemon thread, after ``ground_scene``.
+        Both light-LLM calls run unlocked; the merge + save happens in
+        one locked commit so a reset/fork landing mid-flight can never
+        interleave with the file write.
+
+        ``still_valid`` — optional zero-arg callable re-checked inside
+        that commit. When it returns False the turn no longer exists
+        (the branch was reset or rewound while the LLM calls ran) and
+        nothing is written.
+
         Returns retired loop summaries (with their entity lists) so the
         caller can archive them into RAG. Failures never fatal.
         """
@@ -506,20 +530,20 @@ class PlotManager:
             return []
         declared = self._as_turn(documents.get('turn_num'))
         regen = bool(documents.get('regenerate'))
-        last = self._as_turn(self.fable.get('last_fabled_turn'))
-        if declared and not regen and last >= declared:
-            return []
-        turn = declared or last + 1
-        if regen:
-            self._restore_pre_turn(turn)
-
-        scene = {}
-        if self.scene is not None:
-            scene = {
-                key: self.scene.get_scene().get(key, '')
-                for key in _SCENE_KEYS
-            }
-        fable_view = self._state()
+        with self._lock:
+            last = self._as_turn(self.fable.get('last_fabled_turn'))
+            if declared and not regen and last >= declared:
+                return []
+            turn = declared or last + 1
+            if regen:
+                self._restore_pre_turn(turn)
+            scene = {}
+            if self.scene is not None:
+                scene = {
+                    key: self.scene.get_scene().get(key, '')
+                    for key in _SCENE_KEYS
+                }
+            fable_view = self._state()
         payload = {
             'user_name': self._player(),
             'turn_num': str(turn),
@@ -528,17 +552,28 @@ class PlotManager:
             'scene_state': json.dumps(scene, ensure_ascii=False),
             'current_fable': json.dumps(fable_view, ensure_ascii=False),
         }
-        archived = []
+        # Both deltas are asked against the same pre-turn snapshot — the
+        # original flow fed the director the pre-scribe payload too.
         delta = self._ask('fable_scribe_human', payload)
-        if delta:
-            archived = self._apply_scribe(delta, turn)
         direction = self._ask('fable_director_human', payload)
-        if direction:
-            self._apply_director(direction)
-        self.fable['last_fabled_turn'] = max(last, turn)
-        self._write_page(turn)
-        self.save_fable()
-        return archived
+        with self._lock:
+            if still_valid is not None and not still_valid():
+                if self.debug:
+                    self.console.print(
+                        f'FABLE SKIPPED (turn {turn} no longer exists):'
+                        ' branch was reset or rewound mid-turn',
+                        style=f'color({self.opts.color})', highlight=False,
+                    )
+                return []
+            archived = []
+            if delta:
+                archived = self._apply_scribe(delta, turn)
+            if direction:
+                self._apply_director(direction)
+            self.fable['last_fabled_turn'] = max(last, turn)
+            self._write_page(turn)
+            self.save_fable()
+            return archived
 
     def _apply_scribe(self, delta: dict, turn: int) -> list[dict]:
         """Merge the scribe delta. Returns loops retired this turn."""

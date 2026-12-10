@@ -461,5 +461,43 @@ class SceneLedgerTest(unittest.TestCase):
             self.assertIn('401', mgr.turns)
 
 
+class ResetForkIsolationTest(unittest.TestCase):
+    """Reset + fork keep each branch's scene its own book."""
+
+    def test_ground_after_reset_starts_from_empty(self):
+        """A reset erases the roster: the next ground cannot resurrect
+        the old cast through the merge base ('scene_state remains')."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = _mgr(tmp)
+            mgr.ground_scene(_tags(
+                entity=['jason', 'mira'], player_location='tavern',
+            ), turn_num=1)
+            mgr.reset_branch()
+            grounded = mgr.ground_scene(_tags(
+                entity=['jason'], player_location='cave',
+            ), turn_num=1)
+            scene = {tag.tag: tag.content for tag in grounded}
+            self.assertEqual(scene['player_location'], 'cave')
+            self.assertNotIn('mira', scene['known_characters'])
+            self.assertNotIn('mira', scene['entity'])
+
+    def test_fork_then_reset_fork_leaves_parent_intact(self):
+        """Fork a story, /reset the fork: the parent's scene survives."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = _mgr(tmp)
+            mgr.ground_scene(_tags(
+                entity=['jason', 'mira'], player_location='tavern',
+            ), turn_num=1)
+            mgr.fork_branch('story', 'foo')
+            mgr.set_branch('foo')
+            mgr.reset_branch()
+            self.assertEqual(mgr.scene['player_location'], '')
+            self.assertNotIn('mira', mgr.scene['known_characters'])
+            mgr.set_branch('story')
+            self.assertEqual(mgr.scene['player_location'], 'tavern')
+            self.assertIn('mira', mgr.scene['known_characters'])
+            self.assertEqual(mgr.last_grounded_turn, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

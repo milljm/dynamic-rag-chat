@@ -513,6 +513,10 @@ def switch_branch(chat: Chat, name: str) -> tuple[bool, str]:
     chat.opts.assistant_mode = new_mode
     if hasattr(chat.session.renderer, 'clear_ooc'):
         chat.session.renderer.clear_ooc()
+    # Point scene + fable at the branch now, not lazily at the next turn.
+    context = getattr(chat.session, 'context', None)
+    if context is not None:
+        context.switch_ephemeral_branch(name)
     _refresh_mode_runtime(chat)
     return True, f"Switched to '{name}'."
 
@@ -549,6 +553,9 @@ def create_branch(chat: Chat, name: str, cut_turns: int | None) -> tuple[bool, s
         context = getattr(chat.session, 'context', None)
         if context is not None:
             context.fork_ephemeral_branch(src, name, cut_turns)
+            # The fork is now the current branch — scene + fable follow
+            # immediately, not at the next turn.
+            context.switch_ephemeral_branch(name)
         if cut_turns is None:
             chat.session.rag.clone_collection(src, name, overwrite=False)
         elif hasattr(chat.session.rag, 'build_collection_from_texts'):

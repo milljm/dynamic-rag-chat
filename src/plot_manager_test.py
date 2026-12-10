@@ -110,9 +110,10 @@ def _docs(turn: int, scribe: str, director: str = '{}',
 
 
 def _record(mgr: PlotManager, llm: _LLM, turn: int,
-            scribe: str, director: str = '{}', regen: bool = False) -> list:
+            scribe: str, director: str = '{}', regen: bool = False,
+            still_valid=None) -> list:
     documents, llm.scribe, llm.director = _docs(turn, scribe, director, regen)
-    return mgr.record(documents)
+    return mgr.record(documents, still_valid=still_valid)
 
 
 def _scribe_json(spine: str = 'The road to the citadel.',
@@ -567,6 +568,38 @@ class PlotManagerTest(unittest.TestCase):
             ]
             self.assertIn('hook 2', summaries)
             self.assertNotIn('hook 3', summaries)
+
+
+class RecordStillValidTest(unittest.TestCase):
+    """The fable commit re-checks the turn before anything is written."""
+
+    def test_stale_turn_writes_nothing(self):
+        """A reset that outraced the daemon: both LLM asks still run, but
+        the merge + save is dropped and the book stays empty."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr, llm = _mgr(tmp)
+            archived = _record(
+                mgr, llm, 2, _scribe_json(), _director_json(),
+                still_valid=lambda: False,
+            )
+            self.assertEqual(archived, [])
+            self.assertEqual(llm.calls, 2)
+            self.assertFalse(os.path.exists(
+                os.path.join(tmp, 'ephemeral_fable_story.json')))
+            self.assertEqual(mgr.fable['last_fabled_turn'], 0)
+            self.assertEqual(mgr.fable['spine'], '')
+
+    def test_live_turn_still_commits(self):
+        """The guard passes on a live turn: the book is written."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr, llm = _mgr(tmp)
+            _record(
+                mgr, llm, 2, _scribe_json(), _director_json(),
+                still_valid=lambda: True,
+            )
+            self.assertTrue(os.path.exists(
+                os.path.join(tmp, 'ephemeral_fable_story.json')))
+            self.assertEqual(mgr.fable['last_fabled_turn'], 2)
 
 
 if __name__ == '__main__':
