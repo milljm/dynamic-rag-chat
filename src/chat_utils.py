@@ -343,6 +343,45 @@ def stamp_user_rag_entry_ids(messages: list, refs: list[str] | None) -> None:
             return
 
 
+def rebranch_rag_entry_refs(messages: list, src: str, target: str) -> None:
+    """Point forked history messages' ``ragEntryIds`` at the fork's collections.
+
+    A fork deep-copies the source branch's messages, so their
+    ``ragEntryIds`` still name ``{src}_user_documents`` / ``{src}_ai_documents``
+    while ``clone_collection`` has placed the data under ``{target}_*``.
+    Purges triggered on the fork (edit re-run, rewind, delete-last,
+    regenerate) resolve the collection from the ref — left unrewritten they
+    delete the SOURCE branch's stored turns and leave the fork's clones (the
+    retrievable ones) behind, so the next turn retrieves stale snippets.
+
+    Retrieval is always branch-scoped, so refs only drive purges; rewriting
+    them at fork time keeps every purge on-branch. The clone preserves
+    ``doc_id`` in child metadata and the docstore filenames, so the rewritten
+    refs resolve inside the fork. Refs that do not carry the ``{src}_``
+    prefix are left alone. No-op when ``src``/``target`` are empty or equal.
+    """
+    if not src or not target or src == target:
+        return
+    src_prefix = f'{src}_'
+    for item in messages or []:
+        if not isinstance(item, dict):
+            continue
+        refs = item.get('ragEntryIds')
+        if not refs:
+            continue
+        rewritten = []
+        changed = False
+        for raw in refs:
+            ref = str(raw or '').strip()
+            if ref.startswith(src_prefix):
+                rewritten.append(f'{target}_{ref[len(src_prefix):]}')
+                changed = True
+            else:
+                rewritten.append(ref)
+        if changed:
+            item['ragEntryIds'] = rewritten
+
+
 def reserve_ai_rag_entry(documents: dict, collection: str) -> list[str]:
     """Mint the assistant parent id now; ``store_data`` consumes it later.
 

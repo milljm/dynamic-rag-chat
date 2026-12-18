@@ -62,6 +62,7 @@ from src.chat_utils import (
     drop_last_assistant,
     edit_user_turn as slice_edit_user_turn,
     purge_rag_entries,
+    rebranch_rag_entry_refs,
     stamp_user_rag_entry_ids,
     strip_end_markers,
 )
@@ -539,6 +540,11 @@ def create_branch(chat: Chat, name: str, cut_turns: int | None) -> tuple[bool, s
         new_list = deepcopy(base[:cut_idx])
     else:
         new_list = deepcopy(base)
+    # Forked messages keep the source branch's ragEntryIds; point them at
+    # this fork's collections so ref-based purges (edit re-run, rewind,
+    # delete-last, regenerate) hit the data that is actually retrieved —
+    # clone_collection preserves doc_ids, so the rewritten refs resolve.
+    rebranch_rag_entry_refs(new_list, src, name)
     source_mode = _persisted_mode(hist, src, fallback=bool(chat.opts.assistant_mode))
     hist[name] = new_list
     hist['current'] = name

@@ -62,7 +62,7 @@ from src import Orchestration
 from src.sd_session import clear_session
 from src.chat_utils import (
     load_pdf, HISTORY_META_KEYS, drop_last_assistant, last_user_text,
-    purge_rag_entries,
+    purge_rag_entries, rebranch_rag_entry_refs,
 )
 posthog.disabled = True
 dark_rich_142_styles = {
@@ -725,6 +725,11 @@ class Chat():
         new_list = deepcopy(self._slice_upto(
             base, cut if cut is not None else len(base),
         ))
+        # Forked messages keep the source branch's ragEntryIds; point them
+        # at this fork's collections so ref-based purges (edit re-run,
+        # rewind, delete-last, regenerate) hit the data that is actually
+        # retrieved. clone_collection preserves doc_ids, so refs resolve.
+        rebranch_rag_entry_refs(new_list, src, name)
         history[name] = new_list
         history['current'] = name
         self.chat_branch = name
