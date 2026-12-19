@@ -28,8 +28,8 @@ from .prompt_manager import PromptManager
 from .context_manager import ContextManager # For Type Hinting
 from .chat_utils import (
     CommonUtils, ChatOptions, EndMarkerFeed, RAGTag, append_turn,
-    purge_rag_entries, reserve_ai_rag_entry, stamp_user_rag_entry_ids,
-    strip_end_markers,
+    chunk_finish_reason, purge_rag_entries, reserve_ai_rag_entry,
+    stamp_user_rag_entry_ids, strip_end_markers,
 )
 from .model_orchestrator import Orchestration, MAX_AGENT_CALLS
 from .agent_tools import DuckDuckGoSearchTool, StockPriceTool
@@ -285,6 +285,12 @@ class RenderWindow(PromptManager):
         self.llm = None
         self.status_hook = None
         self.image_hook = None
+        # finish_reason of the last stream_response call ('stop' / 'length';
+        # '' when the stream was cut — user stop, <END_TURN> marker).
+        self.last_finish_reason = ''
+        # Cap alert for the turn in flight (latched by _consume_model_stream,
+        # printed by live_stream after the Live region closes).
+        self.last_cap_notice = ''
 
         # populate dataclasses, setup
         self._load_states(current_dir, context, args)
@@ -1110,9 +1116,13 @@ class RenderWindow(PromptManager):
     # Stream response as chunks
     def stream_response(self, messages: Document)->object:
         """Invoke LLM and stream response. Always abort the HTTP body on exit."""
+        self.last_finish_reason = ''
         stream = stream_chat(self.llm, messages)
         try:
             for chunk in stream:
+                reason = chunk_finish_reason(chunk)
+                if reason:
+                    self.last_finish_reason = reason
                 yield chunk
         finally:
             _abort_llm_stream(stream)
@@ -1246,6 +1256,16 @@ class RenderWindow(PromptManager):
                 # Reply closed itself: kill the inference, keep the turn.
                 stop_inference()
                 break
+        if self.last_finish_reason == 'length' and not self.last_cap_notice:
+            # Budget exhausted (reasoning tokens included) — the reply was
+            # cut mid-flight. Latch once per turn; live_stream prints it
+            # after the Live region closes so it stays in scrollback.
+            role = self.orchestrator.name_of(self.llm) or ''
+            self.last_cap_notice = (
+                '⚠️ Reply hit the completion-token cap '
+                f'({Orchestration.completion_budget(self.opts, role)} tokens) '
+                '— it may be truncated.'
+            )
         return current_response, first_token_at
 
     def _resume_gold_fetches(
@@ -1401,6 +1421,7 @@ class RenderWindow(PromptManager):
         self._prime_live_panel(documents, meta_data, footer_meta, color)
         inference_start = time.time()
         current_response = ''
+        self.last_cap_notice = ''
         with Live(refresh_per_second=30, console=self.console) as live:
             live.console.clear(home=True)
             self.render_chat(live)
@@ -1440,6 +1461,10 @@ class RenderWindow(PromptManager):
                 documents['name'], style='bold color(208)',
             )
             self.render_chat(live)
+        if self.last_cap_notice:
+            # Outside the Live region so it survives in scrollback, and
+            # outside the thinking panel by construction.
+            self.console.print(self.last_cap_notice, style='yellow')
         if documents.get('no_context', False) or not current_response:
             return None
         self.save_history(documents, current_response)

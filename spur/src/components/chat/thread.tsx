@@ -21,6 +21,7 @@ import {
   PanelLeft,
   Pencil,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -692,6 +693,14 @@ const MessageBubble = memo(function MessageBubble({
           </div>
         ) : message.content ? (
           <Markdown text={message.content} />
+        ) : null}
+        {/* Cap notice: main bubble flow, below the content — always
+            OUTSIDE the ReasoningFrame above. */}
+        {!isUser && message.notice ? (
+          <p className="mt-2 flex items-start gap-1.5 rounded-sm bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+            <TriangleAlert className="mt-0.5 size-3 shrink-0" />
+            <span>{message.notice}</span>
+          </p>
         ) : null}
         {isUser && onEditUser && !streaming && !editing ? (
           <div className="mt-2 flex justify-end">

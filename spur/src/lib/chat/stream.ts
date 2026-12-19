@@ -18,6 +18,7 @@ export type ChatEvent =
   | { type: "token"; content: string }
   | { type: "reasoning"; content: string }
   | { type: "usage"; promptTokens: number; completionTokens: number; model: string; tokenSavings?: number }
+  | { type: "notice"; message: string }
   | { type: "error"; error: string }
   | { type: "documents"; documents: { name: string; chars: number }[] }
   | { type: "rag"; ids: string[] }

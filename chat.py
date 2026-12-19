@@ -1277,6 +1277,13 @@ def _add_runtime_args(parser, D, use_defaults: bool):
         help='The maximum tokens the LLM can respond with\n'
              '(default: %(default)s)',
     )
+    generation_args.add_argument(
+        '--story-completion-cap', metavar='', dest='story_completion_cap',
+        type=int, default=D('story_completion_cap'),
+        help='Upper limit on completion tokens for story/nsfw replies.\n'
+             'Set 0 to disable the cap.\n'
+             '(default: %(default)s)',
+    )
 
     display_args = parser.add_argument_group('Display / Formatting Options')
     display_args.add_argument(

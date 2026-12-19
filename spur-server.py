@@ -50,6 +50,7 @@ from chat import (
     parse_user_input,
     seed_from_string,
 )
+from src.model_orchestrator import Orchestration
 from src.think_tags import ThinkFeed
 from src.gold_fetch import MAX_GOLD_FETCHES, recall_status
 from src.search_fetch import MidTurnFeed, MAX_SEARCH_FETCHES, search_status
@@ -1538,6 +1539,21 @@ def _iter_sse_chunks(
         )
         yield b':\n\n'
 
+    # Budget exhausted (finish_reason 'length' — reasoning tokens count
+    # toward it): tell the UI. Never folded into `answer`, so the notice
+    # can't reach chat_history / RAG / persist_turn.
+    if getattr(renderer, 'last_finish_reason', '') == 'length':
+        role = renderer.orchestrator.name_of(renderer.llm) or ''
+        yield sse({
+            'type': 'notice',
+            'message': (
+                '⚠️ Reply hit the completion-token cap '
+                f'({Orchestration.completion_budget(renderer.opts, role)} '
+                'tokens) — it may be truncated. Raise story_completion_cap '
+                'in .chat.yaml for longer replies.'
+            ),
+        }).encode()
+
     gen = time.time() - started
     stats.update({
         'answer': answer,
@@ -1546,6 +1562,7 @@ def _iter_sse_chunks(
         'tokens': tokens,
         'ttft': ttft,
         'gen': gen,
+        'finish_reason': getattr(renderer, 'last_finish_reason', ''),
         'recalled': list(recalled),
         'searched': list(searched),
     })

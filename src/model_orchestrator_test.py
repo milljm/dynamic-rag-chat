@@ -11,8 +11,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from model_orchestrator import Orchestration  # noqa: C0413
-from chat_utils import RAGTag  # noqa: C0413
+from types import SimpleNamespace
+
+from model_orchestrator import Orchestration, STORY_COMPLETION_CAP  # noqa: C0413
+from chat_utils import ChatOptions, RAGTag  # noqa: C0413
 
 
 def mode_tag(content: str) -> list[RAGTag]:
@@ -86,6 +88,57 @@ class AliasTableTest(unittest.TestCase):
                  'casual', 'coding', 'structured', 'general'}
         for route in Orchestration._MODE_ALIASES.values():
             self.assertIn(route, roles)
+
+
+class CompletionBudgetTest(unittest.TestCase):
+    """story/nsfw clamp the configured budget; every other role keeps it."""
+
+    @staticmethod
+    def _args(**overrides) -> ChatOptions:
+        kwargs = {'completion_tokens': 8000}
+        kwargs.update(overrides)
+        return ChatOptions(**kwargs)
+
+    def test_story_clamped_to_default_cap(self):
+        self.assertEqual(
+            Orchestration.completion_budget(self._args(), 'story'), 2000)
+
+    def test_story_respects_raised_cap(self):
+        self.assertEqual(
+            Orchestration.completion_budget(
+                self._args(story_completion_cap=8000), 'story'), 8000)
+
+    def test_zero_cap_disables_the_clamp(self):
+        self.assertEqual(
+            Orchestration.completion_budget(
+                self._args(story_completion_cap=0), 'story'), 8000)
+
+    def test_nsfw_clamped_too(self):
+        self.assertEqual(
+            Orchestration.completion_budget(self._args(), 'nsfw'), 2000)
+
+    def test_other_roles_keep_configured_budget(self):
+        for role in ('agent', 'vision', 'casual', 'general', 'polisher', ''):
+            self.assertEqual(
+                Orchestration.completion_budget(self._args(), role), 8000)
+
+    def test_shared_kwargs_carry_the_budget(self):
+        raised = Orchestration._shared_llm_kwargs(  # pylint: disable=protected-access
+            self._args(story_completion_cap=8000), {}, 'story')
+        self.assertEqual(raised['max_completion_tokens'], 8000)
+        clamped = Orchestration._shared_llm_kwargs(  # pylint: disable=protected-access
+            self._args(), {}, 'story')
+        self.assertEqual(clamped['max_completion_tokens'], 2000)
+
+    def test_stub_args_without_the_field_fall_back_to_the_constant(self):
+        stub = SimpleNamespace(
+            completion_tokens=8000, frequency_penalty=0.0,
+            presence_penalty=0.0, api_key='none', seed=None,
+        )
+        self.assertEqual(
+            Orchestration.completion_budget(stub, 'story'),
+            STORY_COMPLETION_CAP,
+        )
 
 
 if __name__ == '__main__':

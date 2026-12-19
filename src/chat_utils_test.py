@@ -15,6 +15,7 @@ from chat_utils import (  # noqa: C0413
     RAGTag,
     RegExp,
     active_branch,
+    chunk_finish_reason,
     dedupe_rag_chunks,
     overlap_ratio,
     strip_end_markers,
@@ -186,6 +187,25 @@ class ChatOptionsYamlTest(unittest.TestCase):
         })
         self.assertEqual(opts.coder_llm, 'coder-model')
         self.assertEqual(opts.coder_host, 'http://main:1234/v1')
+
+    def test_story_completion_cap_from_yaml(self):
+        opts = ChatOptions._build('.', {  # pylint: disable=protected-access
+            'completion_tokens': 8000,
+            'story_completion_cap': 8000,
+        })
+        self.assertEqual(opts.completion_tokens, 8000)
+        self.assertEqual(opts.story_completion_cap, 8000)
+
+    def test_story_completion_cap_defaults_and_coercion(self):
+        self.assertEqual(ChatOptions().story_completion_cap, 2000)
+        # yaml `key:` with no value keeps the default.
+        blank = ChatOptions._build(  # pylint: disable=protected-access
+            '.', {'story_completion_cap': None})
+        self.assertEqual(blank.story_completion_cap, 2000)
+        # CLI values arrive as strings via _build.
+        coerced = ChatOptions._build(  # pylint: disable=protected-access
+            '.', {'story_completion_cap': '0'})
+        self.assertEqual(coerced.story_completion_cap, 0)
 
 
 def _store_sanitize(text: str) -> str:
@@ -367,6 +387,30 @@ class EndMarkerFeedTest(unittest.TestCase):
         feed = EndMarkerFeed()
         feed.feed('done.<END_TURN>')
         self.assertEqual(feed.flush(), '')
+
+
+class FinishReasonTest(unittest.TestCase):
+    """chunk_finish_reason reads the final chunk's response_metadata."""
+
+    def test_length_reason_extracted(self):
+        chunk = SimpleNamespace(
+            response_metadata={'finish_reason': 'length', 'model_name': 'x'})
+        self.assertEqual(chunk_finish_reason(chunk), 'length')
+
+    def test_stop_reason_extracted(self):
+        chunk = SimpleNamespace(response_metadata={'finish_reason': 'stop'})
+        self.assertEqual(chunk_finish_reason(chunk), 'stop')
+
+    def test_missing_or_empty_metadata_is_blank(self):
+        self.assertEqual(
+            chunk_finish_reason(SimpleNamespace(response_metadata={})), '')
+        self.assertEqual(chunk_finish_reason(SimpleNamespace()), '')
+
+    def test_non_dict_metadata_is_blank(self):
+        self.assertEqual(
+            chunk_finish_reason(SimpleNamespace(response_metadata=None)), '')
+        self.assertEqual(chunk_finish_reason('plain text'), '')
+        self.assertEqual(chunk_finish_reason(None), '')
 
 
 class ChatOptionsTuningTest(unittest.TestCase):

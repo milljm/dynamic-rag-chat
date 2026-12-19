@@ -17,8 +17,12 @@ MAX_AGENT_CALLS = 2
 # tokens) plus a small reasoning allowance. A huge completion budget gives
 # a skipped-EOS continuation room to "double post" a second take of the
 # scene inside one stream (vector_data turn 11: 621 tokens of two takes).
-# Story/nsfw roles are therefore clamped; every other role keeps the
-# configured budget (agent/vision can genuinely need the room).
+# Story/nsfw roles are therefore clamped to `story_completion_cap`
+# (.chat.yaml / --story-completion-cap, default = this constant; 0
+# disables the clamp); every other role keeps the configured budget
+# (agent/vision can genuinely need the room). When a stream ends because
+# the budget ran out (finish_reason 'length') both UIs alert the user —
+# see RenderWindow.last_finish_reason and spur-server _iter_sse_chunks.
 STORY_COMPLETION_CAP = 2000
 # Tagger often scores these 1.0 anyway; force a search when the query is live.
 _LIVE_QUERY = re.compile(
@@ -189,17 +193,30 @@ class Orchestration():
         }
 
     @staticmethod
+    def completion_budget(args: ChatOptions, role: str = '') -> int:
+        """Effective ``max_completion_tokens`` budget for *role*.
+
+        story/nsfw clamp the configured budget to ``story_completion_cap``
+        (0 disables the clamp); every other role keeps the configured
+        budget. Single source of truth for the LLM kwargs and for the
+        "cap reached" notices both UIs show when a stream reports
+        finish_reason 'length'.
+        """
+        completion = int(args.completion_tokens)
+        cap = int(getattr(args, 'story_completion_cap', STORY_COMPLETION_CAP) or 0)
+        if role in ('story', 'nsfw') and cap > 0:
+            completion = min(completion, cap)
+        return completion
+
+    @staticmethod
     def _shared_llm_kwargs(args: ChatOptions, extra_body: dict,
                            role: str = '') -> dict:
         """Constructor kwargs shared by every ChatOpenAI role."""
-        completion = args.completion_tokens
-        if role in ('story', 'nsfw'):
-            completion = min(completion, STORY_COMPLETION_CAP)
         return {
             'frequency_penalty': args.frequency_penalty,
             'presence_penalty': args.presence_penalty,
             'streaming': True,
-            'max_completion_tokens': completion,
+            'max_completion_tokens': Orchestration.completion_budget(args, role),
             'stop_sequences': ['<END_BEAT>', '<END_TURN>'],
             'api_key': args.api_key,
             'extra_body': extra_body,
