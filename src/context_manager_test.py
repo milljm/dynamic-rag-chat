@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 
@@ -78,16 +79,23 @@ class _RAG:
         return []
 
 
-def _common():
-    """Just the regex table and the attributes save_response() reads."""
+def _common(history: dict | None = None) -> SimpleNamespace:
+    """Just the regex table and the attributes save_response() reads.
+
+    ``history`` is the *live* history ``load_chat()`` hands back — tests
+    mutate it to simulate a reset/rewind landing mid-daemon.
+    """
+    live = history if history is not None else {'story': []}
     return SimpleNamespace(
         regex=RegExp(),
         attributes=SimpleNamespace(collections={'ai': 'ai_documents'}),
         active_branch=lambda history: 'story',
+        load_chat=lambda: live,
     )
 
 
-def _cm(tmpdir: str, name: str = 'Aeloria') -> tuple[ContextManager, _LLM]:
+def _cm(tmpdir: str, name: str = 'Aeloria',
+        history: dict | None = None) -> tuple[ContextManager, _LLM]:
     """A hand-built ContextManager: __init__ drags in RAG + prompt files."""
     opts = SimpleNamespace(
         user_name=name,
@@ -98,7 +106,7 @@ def _cm(tmpdir: str, name: str = 'Aeloria') -> tuple[ContextManager, _LLM]:
     )
     cm = ContextManager.__new__(ContextManager)
     cm.console = _Console()
-    cm.common = _common()
+    cm.common = _common(history)
     cm.opts = opts
     cm.debug = False
     cm.scene = SceneManager(_Console(), None, opts)
@@ -284,6 +292,139 @@ class SaveResponseTest(unittest.TestCase):
             }
             self.assertIn('bren', grounded.get('known_characters', ''))
             self.assertIn('bren', grounded.get('entity', ''))
+
+
+class StaleReplyCommitTest(unittest.TestCase):
+    """A reset/rewind that outraces the reply daemon leaves no trace."""
+
+    @staticmethod
+    def _documents(turn_num: int) -> dict:
+        return {
+            'sd_ran': False,
+            'llm_response': 'Bren waves from the gate.',
+            'history': {'story': []},
+            'chat_history': 'Aeloria tends the garden.',
+            'user_name': 'Aeloria',
+            'turn_num': turn_num,
+        }
+
+    def test_reset_during_daemon_keeps_scene_reset(self):
+        """The 'scene_state remains' regression: /reset lands while the
+        reply-tagging daemon runs; the late grounding must be dropped."""
+        with tempfile.TemporaryDirectory() as tmp:
+            live = {'story': []}    # reset: the branch has zero turns
+            cm, _ = _cm(tmp, history=live)
+            cm.pre_processor = (
+                lambda *args, **kwargs: ('', _tags(entity=['bren']), True)
+            )
+            cm.scene.ground_scene(_tags(
+                entity=['bren'], player_location='tavern',
+            ), turn_num=1)
+            cm.scene.reset_branch()     # the user's /reset wins the race
+            cm.save_response(self._documents(turn_num=2))
+
+            # The stale commit was dropped: the scene stays empty, the
+            # reset scene file was not resurrected, nothing was stored.
+            self.assertEqual(cm.scene.scene['player_location'], '')
+            self.assertNotIn('bren', cm.scene.scene['known_characters'])
+            self.assertEqual(cm.rag.stored, [])
+            scene_path = os.path.join(tmp, 'ephemeral_scene_story.json')
+            with open(scene_path, encoding='utf-8') as handle:
+                disk = json.load(handle)
+            self.assertEqual(disk['last_grounded_turn'], 0)
+            self.assertNotIn('bren', disk['known_characters'])
+
+    def test_reply_commits_when_turn_exists(self):
+        """Control: the same commit on a live turn grounds and stores."""
+        with tempfile.TemporaryDirectory() as tmp:
+            live = {'story': [
+                {'role': 'user', 'content': 'hi'},
+                {'role': 'assistant', 'content': 'hello'},
+                {'role': 'user', 'content': 'look around'},
+                {'role': 'assistant', 'content': 'you are in a tavern'},
+            ]}
+            cm, _ = _cm(tmp, history=live)
+            cm.pre_processor = (
+                lambda *args, **kwargs: ('', _tags(entity=['bren']), True)
+            )
+            cm.save_response(self._documents(turn_num=2))
+            self.assertEqual(cm.scene.scene['player_location'], '')
+            self.assertIn('bren', cm.scene.scene['known_characters'])
+            self.assertEqual(len(cm.rag.stored), 1)
+            self.assertEqual(cm.rag.stored[0]['collection'], 'story_ai_documents')
+
+    def test_forked_away_reply_still_grounded_into_home_branch(self):
+        """The reply grounds into the branch it belongs to, even after
+        the user forked away mid-stream (live current branch differs)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            live = {'story': [
+                {'role': 'user', 'content': 'hi'},
+                {'role': 'assistant', 'content': 'hello'},
+            ]}
+            cm, _ = _cm(tmp, history=live)
+            cm.pre_processor = (
+                lambda *args, **kwargs: ('', _tags(
+                    entity=['bren'], player_location='dock',
+                ), True)
+            )
+            cm.save_response(self._documents(turn_num=1))
+            self.assertEqual(cm.scene.branch, 'story')
+            self.assertEqual(cm.scene.scene['player_location'], 'dock')
+            with open(
+                os.path.join(tmp, 'ephemeral_scene_story.json'),
+                encoding='utf-8',
+            ) as handle:
+                self.assertEqual(json.load(handle)['player_location'], 'dock')
+
+    def test_concurrent_reset_and_commit_serialize(self):
+        """Real threads: the reset lands while the daemon is stuck in its
+        tagger call; the guard inside the commit lock drops the commit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            live = {'story': [
+                {'role': 'user', 'content': 'hi'},
+                {'role': 'assistant', 'content': 'hello'},
+                {'role': 'user', 'content': 'look around'},
+                {'role': 'assistant', 'content': 'tavern'},
+            ]}
+            cm, _ = _cm(tmp, history=live)
+            release = threading.Event()
+
+            def slow_tagger(*args, **kwargs):
+                release.wait(5)     # hold the tagger until the reset lands
+                return ('', _tags(entity=['bren'], player_location='dock'), True)
+
+            cm.pre_processor = slow_tagger
+            worker = threading.Thread(
+                target=cm.save_response, args=(self._documents(2),),
+                daemon=True,
+            )
+            worker.start()
+            # The user resets mid-stream: history shrinks, scene wiped.
+            live['story'] = []
+            cm.reset_ephemeral_branch('story')
+            release.set()
+            worker.join(5)
+
+            self.assertEqual(cm.rag.stored, [])
+            self.assertEqual(cm.scene.scene['player_location'], '')
+            self.assertNotIn('bren', cm.scene.scene['known_characters'])
+            self.assertFalse(worker.is_alive())
+
+    def test_switch_ephemeral_points_managers_at_branch(self):
+        """Switching branches moves the scene cursor immediately."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cm, _ = _cm(tmp)
+            cm.scene.ground_scene(_tags(
+                entity=['bren'], player_location='tavern',
+            ), turn_num=1)
+            cm.switch_ephemeral_branch('fork')
+            self.assertEqual(cm.scene.branch, 'fork')
+            self.assertEqual(cm.scene.scene['player_location'], '')
+            with open(
+                os.path.join(tmp, 'ephemeral_scene_story.json'),
+                encoding='utf-8',
+            ) as handle:
+                self.assertEqual(json.load(handle)['player_location'], 'tavern')
 
 
 if __name__ == '__main__':

@@ -62,7 +62,7 @@ from src import Orchestration
 from src.sd_session import clear_session
 from src.chat_utils import (
     load_pdf, HISTORY_META_KEYS, drop_last_assistant, last_user_text,
-    purge_rag_entries,
+    purge_rag_entries, rebranch_rag_entry_refs,
 )
 posthog.disabled = True
 dark_rich_142_styles = {
@@ -714,6 +714,10 @@ class Chat():
                 self.chat_branch = name
                 history['current'] = name
                 console.print(f'[green]Switched to :[/green] {name}', highlight=False)
+                # Scene + fable follow the branch now, not at the next turn.
+                context = getattr(self.session, 'context', None)
+                if context is not None:
+                    context.switch_ephemeral_branch(name)
             self.session.common.save_chat(history)
             return
         src = self.chat_branch
@@ -721,6 +725,11 @@ class Chat():
         new_list = deepcopy(self._slice_upto(
             base, cut if cut is not None else len(base),
         ))
+        # Forked messages keep the source branch's ragEntryIds; point them
+        # at this fork's collections so ref-based purges (edit re-run,
+        # rewind, delete-last, regenerate) hit the data that is actually
+        # retrieved. clone_collection preserves doc_ids, so refs resolve.
+        rebranch_rag_entry_refs(new_list, src, name)
         history[name] = new_list
         history['current'] = name
         self.chat_branch = name
@@ -733,6 +742,9 @@ class Chat():
             context.fork_ephemeral_branch(
                 src, name, None if cut is None else cut // 2,
             )
+            # The fork is now the current branch — scene + fable follow
+            # immediately, not at the next turn.
+            context.switch_ephemeral_branch(name)
         self.session.renderer.clear_ooc()
         try:
             if cut is None:
@@ -1263,6 +1275,13 @@ def _add_runtime_args(parser, D, use_defaults: bool):
         '--completion-tokens', metavar='', dest='completion_tokens',
         type=int, default=D('completion_tokens'),
         help='The maximum tokens the LLM can respond with\n'
+             '(default: %(default)s)',
+    )
+    generation_args.add_argument(
+        '--story-completion-cap', metavar='', dest='story_completion_cap',
+        type=int, default=D('story_completion_cap'),
+        help='Upper limit on completion tokens for story/nsfw replies.\n'
+             'Set 0 to disable the cap.\n'
              '(default: %(default)s)',
     )
 

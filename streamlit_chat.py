@@ -22,7 +22,9 @@ from rich.console import Console
 
 from chat import Chat, ChatOptions, SessionContext, parse_args, seed_from_string
 from src import RenderWindow
-from src.chat_utils import CommonUtils, EndMarkerFeed, RAGTag, load_pdf
+from src.chat_utils import (
+    CommonUtils, EndMarkerFeed, RAGTag, load_pdf, rebranch_rag_entry_refs,
+)
 from src.prompt_progress import PromptProgress, format_prompt_status, stop_inference
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -710,6 +712,10 @@ def create_branch(chat: Chat, name: str, cut_turns: int | None) -> tuple[bool, s
         new_list = deepcopy(base[:cut_idx])
     else:
         new_list = deepcopy(base)
+    # Forked messages keep the source branch's ragEntryIds; point them at
+    # this fork's collections so ref-based purges (edit re-run, rewind,
+    # delete-last, regenerate) hit the data that is actually retrieved.
+    rebranch_rag_entry_refs(new_list, src, name)
 
     source_mode = _persisted_mode(hist, src, fallback=bool(chat.opts.assistant_mode))
     hist[name] = new_list

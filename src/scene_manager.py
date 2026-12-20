@@ -3,6 +3,7 @@ import os
 import re
 import json
 import shutil
+import threading
 from copy import deepcopy
 from typing import Any, Optional
 try:
@@ -60,6 +61,11 @@ class SceneManager:
         self.debug = args.debug
         self.turns: dict[str, dict] = {}
         self.last_grounded_turn = 0
+        # One cursor (branch + live scene + ledger) shared by the query
+        # pass, the reply-tagging daemon thread and the front-ends'
+        # reset/fork/rewind handlers. Every mutator holds this lock so a
+        # reset can never interleave with a grounding's read-merge-save.
+        self._lock = threading.RLock()
         self.scene = self.load_scene()
 
     def _player(self) -> str:
@@ -235,48 +241,51 @@ class SceneManager:
     def set_branch(self, branch: str) -> None:
         """Switch scene files when the story branch changes."""
         name = (branch or 'story').strip() or 'story'
-        if name == self.branch:
-            return
-        self.save_scene()
-        self.branch = name
-        self.scene = self.load_scene()
+        with self._lock:
+            if name == self.branch:
+                return
+            self.save_scene()
+            self.branch = name
+            self.scene = self.load_scene()
 
     def load_scene(self) -> dict[str, Any]:
         """Load scene from disk. Falls back to the legacy un-prefixed file."""
-        os.makedirs(self.opts.vector_dir, exist_ok=True)
-        legacy = os.path.join(self.opts.vector_dir, 'ephemeral_scene.json')
-        for path in (self._scene_file(), legacy):
-            if not os.path.exists(path):
-                continue
-            try:
-                with open(path, 'r', encoding='utf-8') as handle:
-                    data = json.load(handle)
-                self.turns = {
-                    str(self._as_turn(k)): deepcopy(v)
-                    for k, v in (data.get('turns') or {}).items()
-                    if self._as_turn(k) and isinstance(v, dict)
-                }
-                self.last_grounded_turn = self._as_turn(
-                    data.get('last_grounded_turn'),
-                )
-                return self._normalize_scene(data)
-            except (OSError, TypeError, ValueError, json.JSONDecodeError):
-                continue
-        self.turns = {}
-        self.last_grounded_turn = 0
-        return self._no_scene()
+        with self._lock:
+            os.makedirs(self.opts.vector_dir, exist_ok=True)
+            legacy = os.path.join(self.opts.vector_dir, 'ephemeral_scene.json')
+            for path in (self._scene_file(), legacy):
+                if not os.path.exists(path):
+                    continue
+                try:
+                    with open(path, 'r', encoding='utf-8') as handle:
+                        data = json.load(handle)
+                    self.turns = {
+                        str(self._as_turn(k)): deepcopy(v)
+                        for k, v in (data.get('turns') or {}).items()
+                        if self._as_turn(k) and isinstance(v, dict)
+                    }
+                    self.last_grounded_turn = self._as_turn(
+                        data.get('last_grounded_turn'),
+                    )
+                    return self._normalize_scene(data)
+                except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                    continue
+            self.turns = {}
+            self.last_grounded_turn = 0
+            return self._no_scene()
 
     def save_scene(self, scene: Optional[dict[str, Any]] = None):
         """Save current scene state plus the turn ledger to disk."""
-        data = scene if scene is not None else self.get_scene()
-        self.scene = data
-        os.makedirs(self.opts.vector_dir, exist_ok=True)
-        with open(self._scene_file(), 'w', encoding='utf-8') as handle:
-            json.dump({
-                **data,
-                'turns': self.turns,
-                'last_grounded_turn': self.last_grounded_turn,
-            }, handle)
+        with self._lock:
+            data = scene if scene is not None else self.get_scene()
+            self.scene = data
+            os.makedirs(self.opts.vector_dir, exist_ok=True)
+            with open(self._scene_file(), 'w', encoding='utf-8') as handle:
+                json.dump({
+                    **data,
+                    'turns': self.turns,
+                    'last_grounded_turn': self.last_grounded_turn,
+                }, handle)
 
 # ---------- turn ledger / rollback / fork (mirrors PlotManager) ----------
 
@@ -308,35 +317,38 @@ class SceneManager:
         empty scene — and every later page is dropped, so rewound turns
         never happened.
         """
-        turn = max(0, self._as_turn(turn))
-        pages = self._ledger()
-        eligible = [k for k in pages if k <= turn]
-        if eligible:
-            self.scene = deepcopy(pages[max(eligible)])
-            self.last_grounded_turn = max(eligible)
-        else:
-            self.scene = self._no_scene()
-            self.last_grounded_turn = 0
-        self.turns = {
-            str(k): deepcopy(v) for k, v in pages.items() if k <= turn
-        }
-        self.save_scene()
+        with self._lock:
+            turn = max(0, self._as_turn(turn))
+            pages = self._ledger()
+            eligible = [k for k in pages if k <= turn]
+            if eligible:
+                self.scene = deepcopy(pages[max(eligible)])
+                self.last_grounded_turn = max(eligible)
+            else:
+                self.scene = self._no_scene()
+                self.last_grounded_turn = 0
+            self.turns = {
+                str(k): deepcopy(v) for k, v in pages.items() if k <= turn
+            }
+            self.save_scene()
 
     def reset_branch(self) -> None:
         """Empty the current branch's scene (its history was reset)."""
-        self.scene = self._no_scene()
-        self.turns = {}
-        self.last_grounded_turn = 0
-        self.save_scene()
+        with self._lock:
+            self.scene = self._no_scene()
+            self.turns = {}
+            self.last_grounded_turn = 0
+            self.save_scene()
 
     def delete_branch(self, branch: str) -> None:
         """Drop a deleted branch's scene file. Best effort, never fatal."""
-        if not branch or branch == self.branch:
-            return
-        try:
-            os.remove(self._scene_file(branch))
-        except OSError:
-            pass
+        with self._lock:
+            if not branch or branch == self.branch:
+                return
+            try:
+                os.remove(self._scene_file(branch))
+            except OSError:
+                pass
 
     def fork_branch(self, src: str, name: str,
                     cut_turns: Optional[int] = None) -> None:
@@ -348,41 +360,42 @@ class SceneManager:
         or before the cut, else the empty scene) with later pages
         pruned. Best effort, never fatal.
         """
-        if not name or name == src:
-            return
-        self.save_scene()
-        src_path = self._scene_file(src)
-        dst_path = self._scene_file(name)
-        if cut_turns is None:
-            if os.path.exists(src_path):
-                shutil.copyfile(src_path, dst_path)
-            return
-        if not os.path.exists(src_path):
-            return
-        try:
-            with open(src_path, 'r', encoding='utf-8') as handle:
-                data = json.load(handle)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            return
-        cut = max(0, int(cut_turns))
-        pages = {
-            self._as_turn(k): v
-            for k, v in (data.get('turns') or {}).items()
-            if self._as_turn(k) and isinstance(v, dict)
-        }
-        eligible = [k for k in pages if k <= cut]
-        if eligible:
-            scene = self._normalize_scene(pages[max(eligible)])
-            last = max(eligible)
-        else:
-            scene = self._no_scene()
-            last = 0
-        ledger = {str(k): deepcopy(v) for k, v in pages.items() if k <= cut}
-        os.makedirs(self.opts.vector_dir, exist_ok=True)
-        with open(dst_path, 'w', encoding='utf-8') as handle:
-            json.dump(
-                {**scene, 'turns': ledger, 'last_grounded_turn': last}, handle,
-            )
+        with self._lock:
+            if not name or name == src:
+                return
+            self.save_scene()
+            src_path = self._scene_file(src)
+            dst_path = self._scene_file(name)
+            if cut_turns is None:
+                if os.path.exists(src_path):
+                    shutil.copyfile(src_path, dst_path)
+                return
+            if not os.path.exists(src_path):
+                return
+            try:
+                with open(src_path, 'r', encoding='utf-8') as handle:
+                    data = json.load(handle)
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                return
+            cut = max(0, int(cut_turns))
+            pages = {
+                self._as_turn(k): v
+                for k, v in (data.get('turns') or {}).items()
+                if self._as_turn(k) and isinstance(v, dict)
+            }
+            eligible = [k for k in pages if k <= cut]
+            if eligible:
+                scene = self._normalize_scene(pages[max(eligible)])
+                last = max(eligible)
+            else:
+                scene = self._no_scene()
+                last = 0
+            ledger = {str(k): deepcopy(v) for k, v in pages.items() if k <= cut}
+            os.makedirs(self.opts.vector_dir, exist_ok=True)
+            with open(dst_path, 'w', encoding='utf-8') as handle:
+                json.dump(
+                    {**scene, 'turns': ledger, 'last_grounded_turn': last}, handle,
+                )
 
     def _merge_stay(self, prev: dict, incoming: dict) -> dict:
         """Same room: people persist even if the tagger omitted them."""
@@ -447,33 +460,36 @@ class SceneManager:
         previous page so the discarded reply's cast never bleeds into
         the rewrite).
         """
-        turn = self._as_turn(turn_num)
-        if not turn:
-            turn = (
-                self.last_grounded_turn if regen
-                else self.last_grounded_turn + 1
+        with self._lock:
+            turn = self._as_turn(turn_num)
+            if not turn:
+                turn = (
+                    self.last_grounded_turn if regen
+                    else self.last_grounded_turn + 1
+                )
+            prev = dict(self.scene)
+            if regen and turn > 1:
+                pages = self._ledger()
+                eligible = [k for k in pages if k <= turn - 1]
+                if eligible:
+                    prev = deepcopy(pages[max(eligible)])
+            incoming = self._ragtag_to_scene_dict(tags)
+            if self._is_relocating(incoming, prev, tags):
+                scene = self._merge_move(prev, incoming)
+            else:
+                scene = self._merge_stay(prev, incoming)
+            scene['known_characters'] = self._union(
+                scene.get('known_characters'), scene.get('entity'),
             )
-        prev = dict(self.scene)
-        if regen and turn > 1:
-            pages = self._ledger()
-            eligible = [k for k in pages if k <= turn - 1]
-            if eligible:
-                prev = deepcopy(pages[max(eligible)])
-        incoming = self._ragtag_to_scene_dict(tags)
-        if self._is_relocating(incoming, prev, tags):
-            scene = self._merge_move(prev, incoming)
-        else:
-            scene = self._merge_stay(prev, incoming)
-        scene['known_characters'] = self._union(scene.get('known_characters'), scene.get('entity'))
-        self._write_page(turn, scene)
-        self.last_grounded_turn = max(self.last_grounded_turn, turn)
-        self.save_scene(scene)
-        meta = self._ragtag_to_dict(tags)
-        meta.update(scene)
-        if self.debug:
-            self.console.print(
-                f'SCENE GROUNDED: {scene}',
-                style=f'color({self.opts.color})',
-                highlight=False,
-            )
-        return self._dict_to_ragtag(meta)
+            self._write_page(turn, scene)
+            self.last_grounded_turn = max(self.last_grounded_turn, turn)
+            self.save_scene(scene)
+            meta = self._ragtag_to_dict(tags)
+            meta.update(scene)
+            if self.debug:
+                self.console.print(
+                    f'SCENE GROUNDED: {scene}',
+                    style=f'color({self.opts.color})',
+                    highlight=False,
+                )
+            return self._dict_to_ragtag(meta)

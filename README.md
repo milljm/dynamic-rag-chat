@@ -109,6 +109,11 @@ chat:
   # Maximum completion tokens allowed from model (1.05M is max for gpt-5.6)
   completion_tokens: 1005000
 
+  # Upper limit on completion tokens for story/nsfw replies (default 2000).
+  # Guards against skipped-EOS "double post" runaways. Set 0 to disable.
+  # When a reply is cut by the cap, the UI shows a "max reached" notice.
+  story_completion_cap: 8000
+
   api_key: YOUR_API_KEY
 ```
 *Note: You are still required to have a pre-processor and embeddings model available*

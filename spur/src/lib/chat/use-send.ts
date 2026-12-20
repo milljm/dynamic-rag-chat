@@ -169,6 +169,7 @@ export function useSend() {
       let model = "grok-4.5";
       let route = "";
       let context = 0;
+      let notice: string | undefined;
       const think = { inThink: false, neverThink: false };
 
       const ac = new AbortController();
@@ -245,6 +246,8 @@ export function useSend() {
               completionTokens = event.completionTokens;
               if (event.tokenSavings != null) tokenSavings = event.tokenSavings;
               model = event.model;
+            } else if (event.type === "notice") {
+              notice = event.message;
             } else if (event.type === "error") {
               content = content || event.error;
               patch({ content, status: undefined });
@@ -281,6 +284,7 @@ export function useSend() {
             content,
             reasoning: reasoning || undefined,
             metrics,
+            notice,
             status: undefined,
           },
           originId,
@@ -668,6 +672,7 @@ async function generateViaChatPy(
   let model = "";
   let route = "";
   let context = 0;
+  let notice: string | undefined;
   let recalling = false;
   let recalled: string[] = [];
   let searched: string[] = [];
@@ -795,6 +800,8 @@ async function generateViaChatPy(
           completionTokens = event.completionTokens;
           if (event.tokenSavings != null) tokenSavings = event.tokenSavings;
           model = event.model;
+        } else if (event.type === "notice") {
+          notice = event.message;
         } else if (event.type === "error") {
           content = content || event.error;
           patch({ content, status: undefined });
@@ -834,6 +841,7 @@ async function generateViaChatPy(
         ...(searched.length ? { searched } : {}),
         ...(ids.length ? { ragIds: ids } : {}),
         ...(attachments.length ? { attachments } : {}),
+        notice,
         status: undefined,
       },
       originId,

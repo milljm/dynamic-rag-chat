@@ -82,6 +82,15 @@ class ContextManager(PromptManager):
                 ctx.fetch_gold_file(documents, filename)
                 ctx.delete_gold_file(filename)
     """
+
+    # Serializes every scene/fable commit: the reply daemon's ground +
+    # fable + store, the query pass's grounding, and the front-ends'
+    # reset/fork/rewind/switch fan-outs. Without it a /reset landing
+    # while the reply-tagging daemon runs gets its scene file resurrected
+    # by the grounding that finishes afterwards. Class-level so it also
+    # guards hand-built instances and survives Chat rebuilds.
+    _commit_lock = threading.Lock()
+
     # pylint: disable=too-many-positional-arguments, too-many-arguments
     def __init__(self,
                  console,
@@ -236,7 +245,10 @@ class ContextManager(PromptManager):
         if not self.opts.assistant_mode:
             history = documents.get('history') or {}
             if isinstance(history, dict):
-                self.scene.set_branch(self._active_branch(history))
+                # Commit lock: cursor moves never interleave with a reply
+                # commit's set_branch + grounding pair.
+                with self._commit_lock:
+                    self.scene.set_branch(self._active_branch(history))
         # Make only one previous turn available in chat_history when working with pre-conditioning
         if documents.get('chat_history'):
             documents['chat_history'] = self._messages_for_last_n_turns(
@@ -273,9 +285,13 @@ class ContextManager(PromptManager):
             # Regenerating re-grounds the last turn instead of minting a
             # new one: ground_scene rewinds to the previous page first,
             # so the discarded reply's cast never bleeds into the rewrite.
-            tags = self.scene.ground_scene(
-                tags, regen=bool(documents.get('regenerate')),
-            )
+            # Under the commit lock: a /reset landing while this tagger
+            # call ran must not have its emptied scene re-merged from the
+            # stale in-memory cursor.
+            with self._commit_lock:
+                tags = self.scene.ground_scene(
+                    tags, regen=bool(documents.get('regenerate')),
+                )
             if self.debug:
                 self.console.print(f'SCENE MANAGER OVERRIDE:\n{tags}\n\n',
                                 style=f'color({self.opts.color})', highlight=False)
@@ -370,10 +386,6 @@ class ContextManager(PromptManager):
         history = documents['history'] # shorthand
         if not collection:
             collection = self.common.attributes.collections['ai']
-        if not self.opts.assistant_mode:
-            self.scene.set_branch(self._active_branch(history))
-            if self.plot is not None:
-                self.plot.set_branch(self._active_branch(history))
 
         # Swap rolls, feeding the LLM's response back at the pre-processor for tagging
         response = documents['llm_response']
@@ -397,9 +409,23 @@ class ContextManager(PromptManager):
             # Merge the cast first: minting below reads the grounded scene.
             # turn_num keys this reply's ledger page (the query pass
             # already grounded the same turn).
-            list_rag_tags = self.scene.ground_scene(
-                list_rag_tags, turn_num=documents.get('turn_num'),
-            )
+            #
+            # Guarded commit: the live history is re-read under the commit
+            # lock and the grounding pins the branch the reply belongs to
+            # (the user may have forked away mid-stream). A reset or
+            # rewind that outraced this daemon leaves no scene trace —
+            # this is what keeps "scene_state remains" from happening.
+            with self._commit_lock:
+                if not self._reply_turn_valid(history, documents):
+                    self._log_stale_commit(documents)
+                    return
+                self.scene.set_branch(self._active_branch(history))
+                list_rag_tags = self.scene.ground_scene(
+                    list_rag_tags, turn_num=documents.get('turn_num'),
+                )
+        # Sheet minting stays outside the lock (it makes LLM calls); a
+        # mint landing after a reset only writes a content-cache file,
+        # never scene state.
         self._mint_new_characters(roll_reversal)
 
         # Fable the turn: hidden plot state, updated while the user types.
@@ -408,7 +434,17 @@ class ContextManager(PromptManager):
         # fable must follow the live flag, not the startup one.
         archived = []
         if self.plot is not None and not self.opts.assistant_mode:
-            archived = self.plot.record(documents)
+            with self._commit_lock:
+                if not self._reply_turn_valid(history, documents):
+                    self._log_stale_commit(documents)
+                    return
+                self.plot.set_branch(self._active_branch(history))
+                archived = self.plot.record(
+                    documents,
+                    still_valid=lambda: self._reply_turn_valid(
+                        history, documents,
+                    ),
+                )
 
         reserved_collection = documents.get('ai_rag_collection')
         reserved_ids = documents.get('ai_rag_parent_ids')
@@ -420,30 +456,38 @@ class ContextManager(PromptManager):
             self.console.print(f'THREADED META TAGS PARSED: {list_rag_tags}',
                                style=f'color({self.opts.color})',
                                highlight=False)
-        self.rag.store_data(
-            response,
-            tags_metadata=list_rag_tags,
-            collection=collection,
-            ids=list(reserved_ids) if reserved_ids else None,
-        )
-        if archived:
-            # `fable_turn` lets rewind/delete purge cold-storage threads
-            # that belong to turns which no longer exist (they are not
-            # stamped on any message's ragEntryIds).
-            archive_tags = [
-                RAGTag('source', 'fable_archive'),
-                RAGTag('fable_turn', str(documents.get('turn_num') or 0)),
-            ]
-            names = sorted({
-                str(n) for item in archived for n in item.get('entity', [])
-            })
-            if names:
-                archive_tags.append(RAGTag('entity', names))
+        with self._commit_lock:
+            # Same guard for the RAG store: a reset wipes the branch's
+            # collections; storing the outraced reply afterwards would
+            # repopulate them with a turn that no longer exists.
+            if (not self.opts.assistant_mode
+                    and not self._reply_turn_valid(history, documents)):
+                self._log_stale_commit(documents)
+                return
             self.rag.store_data(
-                '\n\n'.join(item['summary'] for item in archived),
-                tags_metadata=archive_tags,
+                response,
+                tags_metadata=list_rag_tags,
                 collection=collection,
+                ids=list(reserved_ids) if reserved_ids else None,
             )
+            if archived:
+                # `fable_turn` lets rewind/delete purge cold-storage threads
+                # that belong to turns which no longer exist (they are not
+                # stamped on any message's ragEntryIds).
+                archive_tags = [
+                    RAGTag('source', 'fable_archive'),
+                    RAGTag('fable_turn', str(documents.get('turn_num') or 0)),
+                ]
+                names = sorted({
+                    str(n) for item in archived for n in item.get('entity', [])
+                })
+                if names:
+                    archive_tags.append(RAGTag('entity', names))
+                self.rag.store_data(
+                    '\n\n'.join(item['summary'] for item in archived),
+                    tags_metadata=archive_tags,
+                    collection=collection,
+                )
 
 # ---------- ephemeral plot/scene sync for history mutations ----------
 
@@ -453,53 +497,57 @@ class ContextManager(PromptManager):
         Called from rewind / delete-last / edit-user in every front-end
         so the hidden state never describes turns that no longer exist.
         Never fatal: a missing manager or a failed purge must not block
-        the history mutation that triggered it.
+        the history mutation that triggered it. Runs under the commit
+        lock so it cannot interleave with a reply commit in flight.
         """
         if self.opts.assistant_mode:
             return
-        try:
-            self.scene.rollback_to(turn)
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
-        if self.plot is not None:
+        with self._commit_lock:
             try:
-                self.plot.rollback_to(turn)
+                self.scene.rollback_to(turn)
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
-        try:
-            self.rag.purge_fable_archive_after(branch, turn)
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
+            if self.plot is not None:
+                try:
+                    self.plot.rollback_to(turn)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass
+            try:
+                self.rag.purge_fable_archive_after(branch, turn)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
 
     def reset_ephemeral_branch(self, branch: str) -> None:
         """Empty scene + fable for a branch whose history was reset."""
         if self.opts.assistant_mode:
             return
-        try:
-            self.scene.set_branch(branch)
-            self.scene.reset_branch()
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
-        if self.plot is not None:
+        with self._commit_lock:
             try:
-                self.plot.set_branch(branch)
-                self.plot.reset_branch()
+                self.scene.set_branch(branch)
+                self.scene.reset_branch()
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
+            if self.plot is not None:
+                try:
+                    self.plot.set_branch(branch)
+                    self.plot.reset_branch()
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass
 
     def delete_ephemeral_branch(self, branch: str) -> None:
         """Drop a deleted branch's scene and fable files."""
         if self.opts.assistant_mode:
             return
-        try:
-            self.scene.delete_branch(branch)
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
-        if self.plot is not None:
+        with self._commit_lock:
             try:
-                self.plot.delete_branch(branch)
+                self.scene.delete_branch(branch)
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
+            if self.plot is not None:
+                try:
+                    self.plot.delete_branch(branch)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass
 
     def fork_ephemeral_branch(self, src: str, name: str,
                               cut_turns: int | None = None) -> None:
@@ -510,15 +558,82 @@ class ContextManager(PromptManager):
         """
         if self.opts.assistant_mode:
             return
-        try:
-            self.scene.fork_branch(src, name, cut_turns)
-        except Exception:  # pylint: disable=broad-exception-caught
-            pass
-        if self.plot is not None:
+        with self._commit_lock:
             try:
-                self.plot.fork_branch(src, name, cut_turns)
+                self.scene.fork_branch(src, name, cut_turns)
             except Exception:  # pylint: disable=broad-exception-caught
                 pass
+            if self.plot is not None:
+                try:
+                    self.plot.fork_branch(src, name, cut_turns)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass
+
+    @staticmethod
+    def _assistant_turns(messages: list) -> int:
+        """Completed turns on a branch: its assistant messages."""
+        if not messages:
+            return 0
+        if ContextManager._is_message_list(messages):
+            return sum(
+                1 for m in messages
+                if isinstance(m, dict) and m.get('role') == 'assistant'
+            )
+        return ContextManager._turn_count(messages)
+
+    def _reply_turn_valid(self, history: dict, documents: dict) -> bool:
+        """True when the reply's turn still exists in its home branch.
+
+        Reads the live history from disk — never the snapshot captured
+        when the turn started. A reset / rewind / delete-last / edit-user
+        that landed while the reply-tagging daemon was in flight shrinks
+        the branch's assistant count below ``turn_num``; the stale commit
+        (scene grounding, fable, RAG store) must then be dropped so a
+        reset stays reset. Regenerate keeps its turn, so it passes.
+        """
+        try:
+            turn_num = int(documents.get('turn_num') or 0)
+        except (TypeError, ValueError):
+            turn_num = 0
+        if turn_num <= 0:
+            return True
+        home = self._active_branch(history)
+        live = self.common.load_chat()
+        if not isinstance(live, dict) or not isinstance(live.get(home), list):
+            return False
+        return ContextManager._assistant_turns(live[home]) >= turn_num
+
+    def _log_stale_commit(self, documents: dict) -> None:
+        """Debug note when an outraced reply commit is dropped."""
+        if self.debug:
+            self.console.print(
+                f"TURN {documents.get('turn_num')} no longer exists on its"
+                ' branch — skipping scene/fable/RAG commit',
+                style=f'color({self.opts.color})',
+                highlight=False,
+            )
+
+    def switch_ephemeral_branch(self, branch: str) -> None:
+        """Point scene + fable at ``branch`` the moment a front-end switches.
+
+        The front-ends flip ``history['current']`` immediately; without
+        this the managers' cursor only follows at the *next* turn, and
+        any scene/fable work in between (a reply commit, a reset) would
+        touch the previous branch. The per-turn lazy ``set_branch`` in
+        ``handle_context`` stays as a safety net. Never fatal.
+        """
+        if self.opts.assistant_mode:
+            return
+        with self._commit_lock:
+            try:
+                self.scene.set_branch(branch)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+            if self.plot is not None:
+                try:
+                    self.plot.set_branch(branch)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass
 
     def _mint_new_characters(self, documents: dict) -> None:
         """Write sheets for everyone in the scene: people, then creatures.
@@ -1190,9 +1305,13 @@ class ContextManager(PromptManager):
         history = documents['history']
         branch = self._active_branch(history)
         if not self.opts.assistant_mode:
-            self.scene.set_branch(branch)
-            if self.plot is not None:
-                self.plot.set_branch(branch)
+            # Under the commit lock: every cursor move serializes with the
+            # reply daemon's set_branch + ground pair, so a next-turn query
+            # can never flip the branch between those two statements.
+            with self._commit_lock:
+                self.scene.set_branch(branch)
+                if self.plot is not None:
+                    self.plot.set_branch(branch)
         documents['terminal_width'] = int(os.get_terminal_size().columns) - 5
         documents['chat_history'] = history[branch]
         documents['additional_content'] = self.get_explicit()

@@ -50,6 +50,7 @@ from chat import (
     parse_user_input,
     seed_from_string,
 )
+from src.model_orchestrator import Orchestration
 from src.think_tags import ThinkFeed
 from src.gold_fetch import MAX_GOLD_FETCHES, recall_status
 from src.search_fetch import MidTurnFeed, MAX_SEARCH_FETCHES, search_status
@@ -62,6 +63,7 @@ from src.chat_utils import (
     drop_last_assistant,
     edit_user_turn as slice_edit_user_turn,
     purge_rag_entries,
+    rebranch_rag_entry_refs,
     stamp_user_rag_entry_ids,
     strip_end_markers,
 )
@@ -513,6 +515,10 @@ def switch_branch(chat: Chat, name: str) -> tuple[bool, str]:
     chat.opts.assistant_mode = new_mode
     if hasattr(chat.session.renderer, 'clear_ooc'):
         chat.session.renderer.clear_ooc()
+    # Point scene + fable at the branch now, not lazily at the next turn.
+    context = getattr(chat.session, 'context', None)
+    if context is not None:
+        context.switch_ephemeral_branch(name)
     _refresh_mode_runtime(chat)
     return True, f"Switched to '{name}'."
 
@@ -535,6 +541,11 @@ def create_branch(chat: Chat, name: str, cut_turns: int | None) -> tuple[bool, s
         new_list = deepcopy(base[:cut_idx])
     else:
         new_list = deepcopy(base)
+    # Forked messages keep the source branch's ragEntryIds; point them at
+    # this fork's collections so ref-based purges (edit re-run, rewind,
+    # delete-last, regenerate) hit the data that is actually retrieved —
+    # clone_collection preserves doc_ids, so the rewritten refs resolve.
+    rebranch_rag_entry_refs(new_list, src, name)
     source_mode = _persisted_mode(hist, src, fallback=bool(chat.opts.assistant_mode))
     hist[name] = new_list
     hist['current'] = name
@@ -549,6 +560,9 @@ def create_branch(chat: Chat, name: str, cut_turns: int | None) -> tuple[bool, s
         context = getattr(chat.session, 'context', None)
         if context is not None:
             context.fork_ephemeral_branch(src, name, cut_turns)
+            # The fork is now the current branch — scene + fable follow
+            # immediately, not at the next turn.
+            context.switch_ephemeral_branch(name)
         if cut_turns is None:
             chat.session.rag.clone_collection(src, name, overwrite=False)
         elif hasattr(chat.session.rag, 'build_collection_from_texts'):
@@ -1525,6 +1539,21 @@ def _iter_sse_chunks(
         )
         yield b':\n\n'
 
+    # Budget exhausted (finish_reason 'length' — reasoning tokens count
+    # toward it): tell the UI. Never folded into `answer`, so the notice
+    # can't reach chat_history / RAG / persist_turn.
+    if getattr(renderer, 'last_finish_reason', '') == 'length':
+        role = renderer.orchestrator.name_of(renderer.llm) or ''
+        yield sse({
+            'type': 'notice',
+            'message': (
+                '⚠️ Reply hit the completion-token cap '
+                f'({Orchestration.completion_budget(renderer.opts, role)} '
+                'tokens) — it may be truncated. Raise story_completion_cap '
+                'in .chat.yaml for longer replies.'
+            ),
+        }).encode()
+
     gen = time.time() - started
     stats.update({
         'answer': answer,
@@ -1533,6 +1562,7 @@ def _iter_sse_chunks(
         'tokens': tokens,
         'ttft': ttft,
         'gen': gen,
+        'finish_reason': getattr(renderer, 'last_finish_reason', ''),
         'recalled': list(recalled),
         'searched': list(searched),
     })

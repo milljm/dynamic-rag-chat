@@ -26,6 +26,7 @@ try:
         collect_rag_entry_refs,
         parse_rag_entry_ref,
         purge_rag_entries,
+        rebranch_rag_entry_refs,
         remember_rag_entry_ids,
         reserve_ai_rag_entry,
         stamp_user_rag_entry_ids,
@@ -46,6 +47,7 @@ except ImportError:
         collect_rag_entry_refs,
         parse_rag_entry_ref,
         purge_rag_entries,
+        rebranch_rag_entry_refs,
         remember_rag_entry_ids,
         reserve_ai_rag_entry,
         stamp_user_rag_entry_ids,
@@ -363,6 +365,109 @@ class RagEntryIdsTest(unittest.TestCase):
                 ('story_user_documents', 'u1'),
                 ('story_ai_documents', 'a1'),
             ],
+        )
+
+    def test_rebranch_rewrites_fork_refs(self):
+        """Fork rewrite: copied messages must reference the fork's collections."""
+        msgs = [
+            {
+                'role': 'user',
+                'content': 'q1',
+                'ragEntryIds': ['story_user_documents:u1'],
+            },
+            {
+                'role': 'assistant',
+                'content': 'a1',
+                'ragEntryIds': ['story_ai_documents:a1'],
+            },
+        ]
+        rebranch_rag_entry_refs(msgs, 'story', 'testing')
+        self.assertEqual(msgs[0]['ragEntryIds'], ['testing_user_documents:u1'])
+        self.assertEqual(msgs[1]['ragEntryIds'], ['testing_ai_documents:a1'])
+
+    def test_rebranch_leaves_foreign_refs_alone(self):
+        msgs = [
+            {
+                'role': 'user',
+                'ragEntryIds': [
+                    'story_user_documents:u1',
+                    'assistant_user_documents:x1',
+                    'gold_documents:g1',
+                ],
+            },
+            {'role': 'assistant', 'content': 'no refs'},
+            'not-a-dict',
+        ]
+        rebranch_rag_entry_refs(msgs, 'story', 'testing')
+        self.assertEqual(
+            msgs[0]['ragEntryIds'],
+            [
+                'testing_user_documents:u1',
+                'assistant_user_documents:x1',
+                'gold_documents:g1',
+            ],
+        )
+        self.assertNotIn('ragEntryIds', msgs[1])
+
+    def test_rebranch_noop_and_prefix_boundary(self):
+        msgs = [{'role': 'user', 'ragEntryIds': ['story_user_documents:u1']}]
+        rebranch_rag_entry_refs(msgs, 'story', 'story')
+        rebranch_rag_entry_refs(msgs, '', 'testing')
+        rebranch_rag_entry_refs(msgs, 'story', '')
+        self.assertEqual(msgs[0]['ragEntryIds'], ['story_user_documents:u1'])
+        rebranch_rag_entry_refs([], 'story', 'testing')
+        rebranch_rag_entry_refs(None, 'story', 'testing')
+        # 'test' must not match refs of a branch named 'testing'
+        other = [{'role': 'user', 'ragEntryIds': ['testing_user_documents:u1']}]
+        rebranch_rag_entry_refs(other, 'test', 'forked')
+        self.assertEqual(other[0]['ragEntryIds'], ['testing_user_documents:u1'])
+        rebranch_rag_entry_refs(other, 'testing', 'forked')
+        self.assertEqual(other[0]['ragEntryIds'], ['forked_user_documents:u1'])
+
+    def test_edit_rerun_on_fork_purges_fork_not_source(self):
+        """The re-run bug: purges on a fork must target the fork's collections."""
+        seen = []
+
+        class FakeRag:
+            def purge_entry_refs(self, refs):
+                seen.append(list(refs))
+                return len(refs)
+
+        msgs = [
+            {
+                'role': 'user',
+                'content': 'q1',
+                'ragEntryIds': ['story_user_documents:u1'],
+            },
+            {
+                'role': 'assistant',
+                'content': 'a1',
+                'ragEntryIds': ['story_ai_documents:a1'],
+            },
+            {
+                'role': 'user',
+                'content': 'q2',
+                'ragEntryIds': ['story_user_documents:u2'],
+            },
+            {
+                'role': 'assistant',
+                'content': 'a2',
+                'ragEntryIds': ['story_ai_documents:a2'],
+            },
+        ]
+        rebranch_rag_entry_refs(msgs, 'story', 'testing')
+        sliced = edit_user_turn(msgs, 1, 'q1-edit')  # re-run turn 1, drop rest
+        dropped = msgs[len(sliced):]
+        stale = [sliced[-1]] if sliced else []
+        purge_rag_entries(FakeRag(), stale + dropped)
+        self.assertEqual(
+            seen,
+            [[
+                ('testing_user_documents', 'u1'),
+                ('testing_ai_documents', 'a1'),
+                ('testing_user_documents', 'u2'),
+                ('testing_ai_documents', 'a2'),
+            ]],
         )
 
 

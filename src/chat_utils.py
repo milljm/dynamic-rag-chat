@@ -66,6 +66,20 @@ def strip_end_markers(text: str) -> str:
     return cleaned.rstrip()
 
 
+def chunk_finish_reason(chunk) -> str:
+    """``finish_reason`` carried by a LangChain stream chunk ('' if none).
+
+    The final chunk of an OpenAI-compatible stream reports 'stop' or
+    'length' ('length' = max_completion_tokens exhausted, reasoning tokens
+    included). Streams cut short — user stop or an <END_TURN> marker —
+    never deliver it, so a 'length' here is always a genuine budget hit.
+    """
+    meta = getattr(chunk, 'response_metadata', None)
+    if isinstance(meta, dict):
+        return str(meta.get('finish_reason') or '')
+    return ''
+
+
 class EndMarkerFeed:
     """
     ### EndMarkerFeed
@@ -341,6 +355,45 @@ def stamp_user_rag_entry_ids(messages: list, refs: list[str] | None) -> None:
         if isinstance(item, dict) and item.get('role') == 'user':
             item['ragEntryIds'] = list(refs)
             return
+
+
+def rebranch_rag_entry_refs(messages: list, src: str, target: str) -> None:
+    """Point forked history messages' ``ragEntryIds`` at the fork's collections.
+
+    A fork deep-copies the source branch's messages, so their
+    ``ragEntryIds`` still name ``{src}_user_documents`` / ``{src}_ai_documents``
+    while ``clone_collection`` has placed the data under ``{target}_*``.
+    Purges triggered on the fork (edit re-run, rewind, delete-last,
+    regenerate) resolve the collection from the ref — left unrewritten they
+    delete the SOURCE branch's stored turns and leave the fork's clones (the
+    retrievable ones) behind, so the next turn retrieves stale snippets.
+
+    Retrieval is always branch-scoped, so refs only drive purges; rewriting
+    them at fork time keeps every purge on-branch. The clone preserves
+    ``doc_id`` in child metadata and the docstore filenames, so the rewritten
+    refs resolve inside the fork. Refs that do not carry the ``{src}_``
+    prefix are left alone. No-op when ``src``/``target`` are empty or equal.
+    """
+    if not src or not target or src == target:
+        return
+    src_prefix = f'{src}_'
+    for item in messages or []:
+        if not isinstance(item, dict):
+            continue
+        refs = item.get('ragEntryIds')
+        if not refs:
+            continue
+        rewritten = []
+        changed = False
+        for raw in refs:
+            ref = str(raw or '').strip()
+            if ref.startswith(src_prefix):
+                rewritten.append(f'{target}_{ref[len(src_prefix):]}')
+                changed = True
+            else:
+                rewritten.append(ref)
+        if changed:
+            item['ragEntryIds'] = rewritten
 
 
 def reserve_ai_rag_entry(documents: dict, collection: str) -> list[str]:
@@ -680,6 +733,10 @@ class ChatOptions:
     structured_topp: float = 0.95
     structured_reasoning_effort: str = ''
     completion_tokens: int = 4000
+    # Upper limit on completion tokens for story/nsfw replies. Guards the
+    # skipped-EOS "double post" runaway; 0 disables the clamp. See
+    # Orchestration.completion_budget (src/model_orchestrator.py).
+    story_completion_cap: int = 2000
     repeat_penalty: float = 1.10
     frequency_penalty: float = 0.4
     presence_penalty: float = 0.2
@@ -814,7 +871,10 @@ class ChatOptions:
         'rerank_timeout':            'rerank_timeout',
     }
 
-    _INT_FIELDS = {'matches', 'completion_tokens', 'chat_history', 'history_sessions'}
+    _INT_FIELDS = {
+        'matches', 'completion_tokens', 'story_completion_cap',
+        'chat_history', 'history_sessions',
+    }
     _FLOAT_FIELDS = {
         'rerank_timeout',
         'model_temp', 'model_topp', 'pre_temp', 'pre_topp',

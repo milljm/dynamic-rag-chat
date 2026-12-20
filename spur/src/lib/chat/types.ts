@@ -37,6 +37,8 @@ export type Message = {
   reasoning?: string;
   attachments?: Attachment[];
   metrics?: StreamMetrics;
+  /** Server-side annotation: reply stopped at the completion-token cap. */
+  notice?: string;
   flags?: TurnFlags;
   status?: string;
   /** Quiet model label next to Processing Prompt / Streaming once picked. */
