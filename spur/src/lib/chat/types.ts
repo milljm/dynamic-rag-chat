@@ -5,11 +5,13 @@ export type Attachment = {
   id: string;
   name: string;
   mime: string;
-  kind: "image" | "text" | "video";
+  kind: "image" | "text" | "video" | "audio";
   text?: string;
   dataUrl?: string;
   /** Server-stored video reference (kind: "video"); bytes never travel. */
   videoId?: string;
+  /** Server-stored audio reference (kind: "audio"); bytes never travel. */
+  audioId?: string;
   /** Runtime object URL for the composer chip preview; never persisted. */
   localUrl?: string;
   size: number;

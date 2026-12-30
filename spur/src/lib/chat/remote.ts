@@ -247,6 +247,44 @@ export async function deleteVideo(videoId: string): Promise<RemoteOp> {
   return postOp("/api/videos/delete", { videoId });
 }
 
+export type AudioRecord = {
+  audioId: string;
+  name: string;
+  mime: string;
+  size: number;
+  duration: number;
+  analyzed: boolean;
+};
+
+/** Raw-bytes upload; the server stores the file, analysis waits for send. */
+export async function uploadAudio(
+  file: File,
+): Promise<{ ok: boolean; audioId?: string; error?: string }> {
+  const res = await fetch(
+    url(`/api/upload/audio?name=${encodeURIComponent(file.name)}`),
+    { method: "POST", body: await file.arrayBuffer() },
+  );
+  let json: { ok?: boolean; audioId?: string; error?: string } = {};
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    /* empty body */
+  }
+  if (!res.ok && !json.error) json.error = `Upload failed (${res.status})`;
+  return { ok: Boolean(json.ok), audioId: json.audioId, error: json.error };
+}
+
+export async function listAudios(): Promise<AudioRecord[]> {
+  const res = await fetch(url("/api/audios"));
+  if (!res.ok) return [];
+  const json = (await res.json()) as { audios?: AudioRecord[] };
+  return Array.isArray(json.audios) ? json.audios : [];
+}
+
+export async function deleteAudio(audioId: string): Promise<RemoteOp> {
+  return postOp("/api/audios/delete", { audioId });
+}
+
 export type PromptKind = "system" | "human";
 export type PromptSlot = {
   ok: boolean;

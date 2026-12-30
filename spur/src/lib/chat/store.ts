@@ -22,13 +22,16 @@ import {
 } from "./branch-mode";
 import { chunkText } from "./rag";
 import {
+  deleteAudio as deleteAudioRemote,
   deleteVideo as deleteVideoRemote,
   getSession,
+  listAudios,
   listVideos,
   mergeRemoteSnapshot,
   postOp,
   sessionToSnapshot,
   usesChatPy,
+  type AudioRecord,
   type VideoRecord,
 } from "./remote";
 import { seedSnapshot } from "./seed";
@@ -320,6 +323,53 @@ export function ragFromPending(pending: Attachment[]): RagChunk[] {
   }
   return chunks;
 }
+
+type AudioLibraryStore = {
+  /** Server-side uploaded audio files (uploads/audios/). */
+  audios: AudioRecord[];
+  /** Audio ids radio-selected as "what this turn is about". */
+  selected: string[];
+  loaded: boolean;
+  refresh: () => Promise<void>;
+  toggle: (audioId: string) => void;
+  remove: (audioId: string) => Promise<void>;
+};
+
+/** Server-derived, session-only state — deliberately outside the persisted
+ *  snapshot: the library lives in vector_data/uploads/audios. */
+export const useAudioStore = create<AudioLibraryStore>()((set) => ({
+  audios: [],
+  selected: [],
+  loaded: false,
+  refresh: async () => {
+    if (!usesChatPy()) return;
+    try {
+      const audios = await listAudios();
+      set((s) => ({
+        audios,
+        loaded: true,
+        selected: s.selected.filter((id) =>
+          audios.some((a) => a.audioId === id),
+        ),
+      }));
+    } catch {
+      set({ loaded: true });
+    }
+  },
+  toggle: (audioId) =>
+    set((s) => ({
+      selected: s.selected.includes(audioId)
+        ? s.selected.filter((id) => id !== audioId)
+        : [...s.selected, audioId],
+    })),
+  remove: async (audioId) => {
+    await deleteAudioRemote(audioId);
+    set((s) => ({
+      audios: s.audios.filter((a) => a.audioId !== audioId),
+      selected: s.selected.filter((id) => id !== audioId),
+    }));
+  },
+}));
 
 type VideoLibraryStore = {
   /** Server-side uploaded videos (uploads/videos/), with posters. */

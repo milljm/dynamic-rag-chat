@@ -549,15 +549,19 @@ class PromptManager():
             or documents.get('attachment_texts')
             or documents.get('attached_filenames')
         )
-        extra = ''
+        extras: list[str] = []
         if documents.get('has_video'):
-            extra = 'tagging_video'
-        elif has_images:
-            extra = 'tagging_images'
-        elif has_files:
-            extra = 'tagging_files'
-        if extra:
-            human = human.rstrip() + '\n' + self.optional_slot('pre_processor', extra)
+            extras.append('tagging_video')
+        if documents.get('has_audio'):
+            extras.append('tagging_audio')
+        if not extras:
+            if has_images:
+                extras.append('tagging_images')
+            elif has_files:
+                extras.append('tagging_files')
+        for extra in extras:
+            human = (human.rstrip() + '\n'
+                     + self.optional_slot('pre_processor', extra))
         if has_generated_images(getattr(self.args, 'vector_dir', '') or ''):
             human = (human.rstrip() + '\n'
                      + self.optional_slot('pre_processor', 'tagging_sd'))

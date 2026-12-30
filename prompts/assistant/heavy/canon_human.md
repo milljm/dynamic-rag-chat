@@ -25,6 +25,16 @@ A live lookup failed. Tell the user you could not fetch current information. Do 
 {{video_error}}. Work with whatever video material is available; if none, say the video could not be processed. Do not invent video content.
 </VIDEO_NOTE>
 {% endif %}
+{% if audio_summaries %}
+<AUDIO_TIMELINE - AUDIO-LLM DESCRIPTIONS OF THE SOUNDTRACK. THIS IS WHAT IS HEARD, IN ORDER. ANSWER QUESTIONS ABOUT MUSIC, VOICES, LYRICS, OR SOUNDS FROM HERE, WITH [m:ss] TIMESTAMPS.>
+{{audio_summaries}}
+</AUDIO_TIMELINE>
+{% endif %}
+{% if audio_error %}
+<AUDIO_NOTE>
+{{audio_error}}. Work with whatever audio material is available; if none, say the audio could not be processed. Do not invent sounds or lyrics.
+</AUDIO_NOTE>
+{% endif %}
 {% if include_branch %}
 <BRANCH_SNAPSHOT>
 {{include_branch}}

@@ -11,7 +11,12 @@ import {
 import { parseComposerInput, parseIncludes, SLASH_HELP } from "./commands";
 import { retrieve } from "./rag";
 import { chatPyOrigin, postOp, usesChatPy } from "./remote";
-import { ragFromPending, useChatStore, useVideoStore } from "./store";
+import {
+  ragFromPending,
+  useAudioStore,
+  useChatStore,
+  useVideoStore,
+} from "./store";
 import { createPatchQueue } from "./patch-queue";
 import { streamChat, streamSse } from "./stream";
 import { feedThink } from "./think";
@@ -606,9 +611,9 @@ async function generateViaChatPy(
     ? lastUserMessage(useChatStore.getState().branches[originId]?.messages ?? [])
         ?.attachments ?? []
     : store.pendingAttachments;
-  // Videos radio-selected in the sidebar library ride along as attachment
-  // records; fresh drops win dedupe so nothing is sent twice. Regenerate
-  // replays the recorded turn attachments, selection changes excluded.
+  // Videos and audio radio-selected in the sidebar library ride along as
+  // attachment records; fresh drops win dedupe so nothing is sent twice.
+  // Regenerate replays the recorded turn attachments, selection excluded.
   const videoState = useVideoStore.getState();
   const pendingVideoIds = new Set(
     pending.filter((a) => a.kind === "video").map((a) => a.videoId),
@@ -624,7 +629,26 @@ async function generateViaChatPy(
       videoId: v.videoId,
       size: v.size,
     }));
-  const turnAttachments: Attachment[] = [...pending, ...libraryVideos];
+  const audioState = useAudioStore.getState();
+  const pendingAudioIds = new Set(
+    pending.filter((a) => a.kind === "audio").map((a) => a.audioId),
+  );
+  const libraryAudios: Attachment[] = audioState.audios
+    .filter((a) => audioState.selected.includes(a.audioId))
+    .filter((a) => !pendingAudioIds.has(a.audioId))
+    .map((a) => ({
+      id: `lib-${a.audioId}`,
+      name: a.name,
+      mime: a.mime,
+      kind: "audio" as const,
+      audioId: a.audioId,
+      size: a.size,
+    }));
+  const turnAttachments: Attachment[] = [
+    ...pending,
+    ...libraryVideos,
+    ...libraryAudios,
+  ];
   const flags: TurnFlags | undefined =
     agent || useSd || noContext || opts.ooc || opts.includeBranch
       ? {
@@ -729,6 +753,7 @@ async function generateViaChatPy(
           kind: a.kind,
           size: a.size,
           videoId: a.kind === "video" ? a.videoId : undefined,
+          audioId: a.kind === "audio" ? a.audioId : undefined,
           text: a.kind === "text" ? a.text : undefined,
           // dataUrl stays in `images` for vision; pickling it truncates history.
           dataUrl: a.kind === "image" ? a.dataUrl : undefined,

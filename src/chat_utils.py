@@ -676,6 +676,7 @@ class ChatOptions:
     entity_host: str | None = None
     agent_host: str | None = None
     vision_host: str | None = None
+    audio_host: str | None = None
     casual_host: str | None = None
     coder_host: str | None = None
     structured_host: str | None = None
@@ -691,6 +692,7 @@ class ChatOptions:
     entity_llm: Optional[str] = 'None'
     agent_llm: Optional[str] = 'None'
     vision_llm: Optional[str] = 'None'
+    audio_llm: Optional[str] = 'None'
     casual_llm: str | None = None
     coder_llm: str | None = None
     structured_llm: str | None = None
@@ -720,6 +722,9 @@ class ChatOptions:
     vision_temp: float = 0.9
     vision_topp: float = 0.95
     vision_reasoning_effort: str = ''
+    audio_temp: float = 0.9
+    audio_topp: float = 0.95
+    audio_reasoning_effort: str = ''
     casual_temp: float = 0.9
     casual_topp: float = 0.95
     casual_reasoning_effort: str = ''
@@ -753,6 +758,9 @@ class ChatOptions:
     # Video sampling interval override (Settings slider). 0 = use the
     # ``video:`` section default in .chat.yaml.
     video_every_n_seconds: float = 0.0
+    # Settings-page audio chunk slider override (seconds per LLM audio call);
+    # 0 keeps the .chat.yaml ``audio.chunk_seconds`` value.
+    audio_chunk_seconds: float = 0.0
     assistant_mode: bool = False
     no_rags: bool = False
     debug: bool = False
@@ -800,7 +808,8 @@ class ChatOptions:
         # Vision/agent/polisher/entity are opt-in. ChatOpenAI rejects model=None;
         # the rest of the code treats the string 'None' as "not configured".
         for field_name in (
-            'polisher_llm', 'entity_llm', 'agent_llm', 'vision_llm', 'rerank_llm',
+            'polisher_llm', 'entity_llm', 'agent_llm', 'vision_llm',
+            'audio_llm', 'rerank_llm',
         ):
             value = getattr(self, field_name)
             if value is None or str(value).strip() == '':
@@ -815,6 +824,7 @@ class ChatOptions:
             'entity_host',
             'agent_host',
             'vision_host',
+            'audio_host',
             'casual_host',
             'coder_host',
             'structured_host',
@@ -850,6 +860,7 @@ class ChatOptions:
         'polisher_server':           'polisher_host',
         'agent_server':              'agent_host',
         'vision_server':             'vision_host',
+        'audio_server':              'audio_host',
         'pre_llm':                   'preconditioner',
         'embedding_llm':             'embeddings',
         'pre_server':                'pre_host',
@@ -879,7 +890,7 @@ class ChatOptions:
         'chat_history', 'history_sessions',
     }
     _FLOAT_FIELDS = {
-        'rerank_timeout', 'video_every_n_seconds',
+        'rerank_timeout', 'video_every_n_seconds', 'audio_chunk_seconds',
         'model_temp', 'model_topp', 'pre_temp', 'pre_topp',
         'nsfw_temp', 'nsfw_topp', 'polisher_temp', 'polisher_topp',
         'entity_temp', 'entity_topp', 'agent_temp', 'agent_topp',

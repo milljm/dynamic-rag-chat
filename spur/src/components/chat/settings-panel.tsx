@@ -298,6 +298,34 @@ function VideoSamplingSlider({
   );
 }
 
+/** Seconds-per-chunk slider for audio analysis (audio route).
+ *  30 s is Qwen2-Audio's native Whisper-encoder window: longer chunks are
+ *  truncated by the encoder, shorter ones starve the model of context.
+ *  The server re-clamps to [5, 30] regardless of what is sent. */
+function AudioChunkingSlider({
+  values,
+  patch,
+}: {
+  values: SettingsValues;
+  patch: (key: SettingsKey, value: string) => void;
+}) {
+  const seconds = Math.min(
+    30,
+    Math.max(5, Math.round(numFrom(values.audio_chunk_seconds, 30))),
+  );
+  return (
+    <SliderRow
+      label="Audio chunking"
+      display={`${seconds}s per chunk`}
+      min={5}
+      max={30}
+      step={5}
+      value={seconds}
+      onChange={(v) => patch("audio_chunk_seconds", String(v))}
+    />
+  );
+}
+
 /** Temperature / top_p / reasoning-effort sliders below one model. */
 function ModelTuning({
   keys,
@@ -845,6 +873,9 @@ function SettingsPanel({
                       ) : null}
                       {row.id === "vision" ? (
                         <VideoSamplingSlider values={values} patch={patch} />
+                      ) : null}
+                      {row.id === "audio" ? (
+                        <AudioChunkingSlider values={values} patch={patch} />
                       ) : null}
                       {row.id === "agent" ? (
                         <Field

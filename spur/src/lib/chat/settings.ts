@@ -24,6 +24,8 @@ const BASE_SETTINGS_KEYS = [
   "embedding_server",
   "vision_llm",
   "vision_server",
+  "audio_llm",
+  "audio_server",
   "agent_llm",
   "agent_server",
   "coder_llm",
@@ -46,6 +48,7 @@ const BASE_SETTINGS_KEYS = [
   "sd_server",
   "sd_model",
   "video_every_n_seconds",
+  "audio_chunk_seconds",
 ] as const;
 
 /** Per-model sampling knobs (temperature / top_p / reasoning effort). */
@@ -59,6 +62,9 @@ export const TUNING_KEYS = [
   "vision_temp",
   "vision_topp",
   "vision_reasoning_effort",
+  "audio_temp",
+  "audio_topp",
+  "audio_reasoning_effort",
   "agent_temp",
   "agent_topp",
   "agent_reasoning_effort",
@@ -103,6 +109,7 @@ export const ROUTE_GROUPS: {
     title: "Assistant Related Routes:",
     rows: [
       { id: "vision", label: "Vision", llm: "vision_llm", server: "vision_server" },
+      { id: "audio", label: "Audio", llm: "audio_llm", server: "audio_server" },
       { id: "agent", label: "Agent", llm: "agent_llm", server: "agent_server" },
       { id: "casual", label: "Casual", llm: "casual_llm", server: "casual_server" },
       { id: "general", label: "General", llm: "general_llm", server: "general_server" },
@@ -153,6 +160,11 @@ export const ROUTE_TUNING: Record<string, TuningKeys | null> = {
     temp: "vision_temp",
     topp: "vision_topp",
     effort: "vision_reasoning_effort",
+  },
+  audio: {
+    temp: "audio_temp",
+    topp: "audio_topp",
+    effort: "audio_reasoning_effort",
   },
   agent: {
     temp: "agent_temp",
