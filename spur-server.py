@@ -62,6 +62,11 @@ from src.video_pipeline import (
     build_timeline, key_frame_data_urls, poster_data_url, video_path,
 )
 from src.video_store import VideoStore
+from src.audio_pipeline import (
+    AUDIO_MIMES, AudioConfig, analysis_dir as audio_analysis_dir,
+    analyze_audio, audio_path, build_audio_timeline, probe_audio,
+)
+from src.audio_store import AudioStore
 from src.chat_utils import (
     HISTORY_META_KEYS,
     CommonUtils,
@@ -347,6 +352,51 @@ def _vision_llm(chat: Chat):
     """The configured vision ChatOpenAI, or None."""
     try:
         return chat.session.renderer.orchestrator.get_model('vision')
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+
+
+def _audio_config(chat: Chat | None = None) -> AudioConfig:
+    """``audio:`` section of .chat.yaml -> AudioConfig (flat keys).
+
+    The Settings-page slider writes ``chat.audio_chunk_seconds``; when
+    set (> 0) it overrides the section's ``chunk_seconds``. resolve()
+    re-clamps to the 5-30s encoder-safe window either way.
+    """
+    path = Path(ROOT) / '.chat.yaml'
+    raw: dict = {}
+    if path.is_file():
+        try:
+            # pylint: disable=import-outside-toplevel
+            import yaml
+            doc = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+            section = doc.get('audio')
+            raw = section if isinstance(section, dict) else {}
+        except Exception:  # pylint: disable=broad-exception-caught
+            raw = {}
+    cfg = AudioConfig.from_mapping(raw)
+    if chat is not None:
+        override = float(getattr(chat.opts, 'audio_chunk_seconds', 0) or 0)
+        if override > 0:
+            cfg.chunk_seconds = override
+    cfg.resolve()
+    return cfg
+
+
+def _audio_store(chat: Chat) -> AudioStore | None:
+    """Per-branch Chroma store for audio descriptions (None without Chat)."""
+    try:
+        rag = chat.session.context.rag
+        branch = CommonUtils.active_branch(_history(chat))
+        return AudioStore(rag, str(branch))
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+
+
+def _audio_llm(chat: Chat):
+    """The configured audio ChatOpenAI, or None."""
+    try:
+        return chat.session.renderer.orchestrator.get_model('audio')
     except Exception:  # pylint: disable=broad-exception-caught
         return None
 
@@ -803,7 +853,7 @@ def _slim_attachments(vector_dir: str, attachments: list | None) -> list[dict]:
         rec = {
             k: raw[k]
             for k in ('id', 'name', 'mime', 'kind', 'size', 'prompt',
-                      'negative', 'videoId')
+                      'negative', 'videoId', 'audioId')
             if raw.get(k) is not None
         }
         rec.setdefault('id', uuid.uuid4().hex)
@@ -1321,6 +1371,148 @@ async def api_videos_delete(request: Request) -> JSONResponse:
     })
 
 
+def _audios_root() -> Path:
+    return Path(_vector_dir()) / 'uploads' / 'audios'
+
+
+def _audio_manifest(root: Path, audio_id: str) -> dict:
+    """Sidecar {name, mime, size} written at upload time."""
+    path = root / f'{audio_id}.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _audio_library_records() -> list[dict]:
+    """Uploaded audio + analyzed state (for the Audio widget)."""
+    root = _audios_root()
+    store = None
+    try:
+        store = _audio_store(get_chat())
+    except Exception:  # pylint: disable=broad-exception-caught
+        store = None
+    analyzed: dict[str, dict] = {}
+    if store is not None:
+        try:
+            analyzed = {row['audio_id']: row for row in store.list_audios()}
+        except Exception:  # pylint: disable=broad-exception-caught
+            analyzed = {}
+    records: list[dict] = []
+    if not root.is_dir():
+        return records
+    for fpath in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        ext = fpath.suffix.lower()
+        if not fpath.is_file() or ext not in AUDIO_MIMES:
+            continue
+        audio_id = fpath.stem
+        manifest = _audio_manifest(root, audio_id)
+        state = analyzed.get(audio_id) or {}
+        try:
+            size = fpath.stat().st_size
+        except OSError:
+            size = 0
+        try:
+            duration = float(state.get('duration') or 0.0)
+            if duration <= 0:
+                duration = float(probe_audio(fpath).duration)
+        except Exception:  # pylint: disable=broad-exception-caught
+            duration = 0.0
+        records.append({
+            'audioId': audio_id,
+            'name': str(manifest.get('name') or fpath.name),
+            'mime': str(manifest.get('mime') or AUDIO_MIMES[ext]),
+            'size': size,
+            'duration': duration,
+            'analyzed': bool(audio_id in analyzed),
+        })
+    return records
+
+
+@app.get('/api/audios')
+def api_audios() -> dict[str, Any]:
+    """The audio library (uploads + analysis state)."""
+    return {'audios': _audio_library_records()}
+
+
+@app.post('/api/upload/audio')
+async def api_audio_upload(request: Request, name: str = '') -> JSONResponse:
+    """Raw-bytes upload (no multipart dependency); name carries the ext.
+
+    Storage only — analysis happens at send time.
+    """
+    base = os.path.basename(name or '').strip()
+    ext = os.path.splitext(base)[1].lower()
+    if ext not in AUDIO_MIMES:
+        return JSONResponse({
+            'ok': False,
+            'error': f'Unsupported audio type: {ext or "unknown"} '
+                     f'(mp3, wav, flac, ogg, m4a, aac, opus only)',
+        }, status_code=400)
+    blob = await request.body()
+    max_bytes = 200 * 1024 * 1024
+    if not blob:
+        return JSONResponse({'ok': False, 'error': 'Empty upload'},
+                            status_code=400)
+    if len(blob) > max_bytes:
+        return JSONResponse({'ok': False, 'error': 'Audio exceeds 200MB'},
+                            status_code=413)
+    audio_id = uuid.uuid4().hex
+    root = _audios_root()
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        (root / f'{audio_id}{ext}').write_bytes(blob)
+        (root / f'{audio_id}.json').write_text(json.dumps({
+            'name': base,
+            'mime': AUDIO_MIMES[ext],
+            'size': len(blob),
+        }), encoding='utf-8')
+    except OSError as exc:
+        return JSONResponse({'ok': False, 'error': f'Storage failed: {exc}'},
+                            status_code=500)
+    return JSONResponse({
+        'ok': True, 'audioId': audio_id, 'name': base,
+        'mime': AUDIO_MIMES[ext], 'size': len(blob),
+    })
+
+
+@app.post('/api/audios/delete')
+async def api_audios_delete(request: Request) -> JSONResponse:
+    """Remove one audio file: file, manifest, chunks, analysis, RAG entries."""
+    body = await request.json()
+    audio_id = str(body.get('audioId') or '')
+    if not re.fullmatch(r'[0-9a-f]{8,64}', audio_id):
+        return JSONResponse({'ok': False, 'error': 'Invalid audio id'},
+                            status_code=400)
+    root = _audios_root()
+    removed = 0
+    for fpath in list(root.glob(f'{audio_id}.*')) if root.is_dir() else []:
+        try:
+            fpath.unlink()
+            removed += 1
+        except OSError:
+            pass
+    chunks = audio_analysis_dir(_vector_dir(), audio_id)
+    if chunks.is_dir():
+        shutil.rmtree(chunks, ignore_errors=True)
+        removed += 1
+    store = None
+    try:
+        store = _audio_store(get_chat())
+    except Exception:  # pylint: disable=broad-exception-caught
+        store = None
+    if store is not None:
+        try:
+            removed += store.delete_audio(audio_id)
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+    return JSONResponse({
+        'ok': True, 'error': None, 'message': 'Audio deleted',
+        'removed': removed,
+    })
+
+
 @app.get('/api/generated/{name}')
 def api_generated(name: str):
     """PNG written by the Stable Diffusion agent."""
@@ -1563,6 +1755,84 @@ def _analyze_turn_videos(chat: Chat, documents: dict, records: list[dict],
             images.extend(key_frame_data_urls(analysis, vector_dir, count=6))
 
 
+def _analyze_turn_audios(chat: Chat, documents: dict, records: list[dict],
+                         notes: queue.Queue | None) -> None:
+    """Blocking audio analysis for every audio reference this turn.
+
+    Mirrors _analyze_turn_videos: runs before prompt packing so the
+    answering model reads chunk descriptions, never raw audio bytes it
+    cannot open. ``records`` carry audioId (hex upload id) for audio
+    attachments; video soundtracks pass their own records with a
+    ``path`` already resolved (analysis id is the namespaced v<video_id>).
+    """
+    def push(msg: str) -> None:
+        if notes is not None:
+            notes.put(('status', str(msg)))
+
+    vector_dir = _vector_dir()
+    analyses = []
+    for idx, rec in enumerate(records, start=1):
+        audio_id = str(rec.get('audioId') or '')
+        name = str(rec.get('name') or audio_id)
+        ext = os.path.splitext(str(rec.get('path') or name))[1].lower()
+        if generation_stopped():
+            documents['audio_error'] = 'Audio analysis stopped.'
+            return
+        if rec.get('path'):
+            path = Path(str(rec['path']))
+        else:
+            try:
+                path = audio_path(vector_dir, audio_id, ext or '.mp3')
+            except VideoPipelineError as exc:
+                push(f'Audio skipped: {exc}')
+                documents['audio_error'] = str(exc)
+                continue
+        if not path.is_file():
+            push(f'Audio file missing: {name}')
+            documents['audio_error'] = f'Audio file missing: {name}'
+            continue
+        push(f'Analyzing audio {idx}/{len(records)}: {name}')
+        try:
+            analysis = analyze_audio(
+                path, vector_dir, llm=_audio_llm(chat),
+                cfg=_audio_config(chat), cancel=generation_stopped,
+                progress=push, audio_id=audio_id, display_name=name,
+            )
+        except VideoPipelineError as exc:
+            if generation_stopped():
+                documents['audio_error'] = 'Audio analysis stopped.'
+                return
+            if 'No audio stream found' in str(exc):
+                # Silent video (or broken file): nothing to describe, not
+                # an error the answering model should apologize for.
+                push(f'No audio track in {name}; skipping.')
+                continue
+            push(f'Audio analysis failed for {name}: {exc}')
+            documents['audio_error'] = f'Audio analysis failed: {exc}'
+            continue
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            push(f'Audio analysis failed for {name}: {exc}')
+            documents['audio_error'] = f'Audio analysis failed: {exc}'
+            continue
+        analyses.append(analysis)
+        CommonUtils.record_attachment(documents, name, kind='audio')
+        store = _audio_store(chat)
+        if store is not None:
+            try:
+                store.store_analysis(analysis)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass  # semantic recall is optional; timeline still injected
+    if not analyses:
+        return
+    timeline = build_audio_timeline(analyses)
+    existing = str(documents.get('audio_summaries') or '')
+    documents['audio_summaries'] = (
+        f'{existing}\n\n{timeline}'.strip() if existing else timeline)
+    documents['has_audio'] = True
+    documents['audio_count'] = (
+        int(documents.get('audio_count') or 0) + len(analyses))
+
+
 def _prepare_chat_documents(chat, body: dict,
                             notes: queue.Queue | None = None,
                             ) -> tuple[dict, list]:
@@ -1622,6 +1892,35 @@ def _prepare_chat_documents(chat, body: dict,
     ]
     if video_recs and not documents.get('no_context'):
         _analyze_turn_videos(chat, documents, video_recs, notes)
+        # Soundtrack pass: the same file's audio track feeds the audio LLM,
+        # so music/vocals/sounds the frame summaries and whisper transcript
+        # miss still reach the answering model (music-video case). Analysis
+        # id is namespaced v<video_id>; the source is the stored video file.
+        if _audio_llm(chat) is not None:
+            soundtracks = []
+            for rec in video_recs:
+                name = str(rec.get('name') or '')
+                ext = os.path.splitext(name)[1].lower() or '.mp4'
+                try:
+                    vpath = video_path(_vector_dir(),
+                                       str(rec.get('videoId')), ext)
+                except VideoPipelineError:
+                    continue
+                soundtracks.append({
+                    'audioId': f'v{rec.get("videoId")}',
+                    'name': f'{name} (soundtrack)',
+                    'path': str(vpath),
+                })
+            if soundtracks:
+                _analyze_turn_audios(chat, documents, soundtracks, notes)
+    # Audio attachments: same blocking treatment as videos.
+    audio_recs = [
+        a for a in (body.get('attachments') or [])
+        if isinstance(a, dict) and a.get('kind') == 'audio'
+        and str(a.get('audioId') or '')
+    ]
+    if audio_recs and not documents.get('no_context'):
+        _analyze_turn_audios(chat, documents, audio_recs, notes)
     if not documents.get('no_context'):
         chat.session.context.ingest_user_attachments(documents, meta)
     if body.get('includeBranch'):

@@ -15,6 +15,7 @@ CORE_KEYS = ('llm_server', 'api_key', 'model', 'pre_llm', 'embedding_llm')
 
 ROUTE_ROWS: tuple[tuple[str, str, str], ...] = (
     ('vision', 'vision_llm', 'vision_server'),
+    ('audio', 'audio_llm', 'audio_server'),
     ('agent', 'agent_llm', 'agent_server'),
     ('coder', 'coder_llm', 'coder_server'),
     ('casual', 'casual_llm', 'casual_server'),
@@ -38,7 +39,7 @@ ROUTE_LLM_KEYS = tuple(
 # sliders in the Settings page. Embeddings and the rerank cross-encoder are
 # not chat-sampling models, so they have no knobs.
 _TUNING_ROLES = (
-    'model', 'pre', 'vision', 'agent', 'coder', 'casual', 'general',
+    'model', 'pre', 'vision', 'audio', 'agent', 'coder', 'casual', 'general',
     'structured', 'nsfw', 'polisher', 'entity',
 )
 TUNING_KEYS = tuple(
@@ -49,6 +50,7 @@ TUNING_KEYS = tuple(
 
 ALL_KEYS = CORE_KEYS + ROUTE_LLM_KEYS + ROUTE_SERVER_KEYS + TUNING_KEYS + (
     'tavily_key', 'sd_server', 'sd_model', 'video_every_n_seconds',
+    'audio_chunk_seconds',
 )
 
 _BLANK = frozenset({'', 'none', 'not_set', 'null', '~'})

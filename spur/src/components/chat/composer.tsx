@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUp, Film, Palette, Paperclip, RefreshCw, RotateCcw, Square, X } from "lucide-react";
+import { ArrowUp, Film, Music, Palette, Paperclip, RefreshCw, RotateCcw, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { lastUserMessage, modeOf, turnCount } from "@/lib/chat/branch-mode";
 import { postOp } from "@/lib/chat/remote";
@@ -128,6 +128,8 @@ export function Composer({
                     />
                   ) : att.kind === "video" ? (
                     <Film className="size-3 text-muted-foreground" />
+                  ) : att.kind === "audio" ? (
+                    <Music className="size-3 text-muted-foreground" />
                   ) : (
                     <Paperclip className="size-3 text-muted-foreground" />
                   )}

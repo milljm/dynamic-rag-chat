@@ -61,6 +61,27 @@
    # hand-edited control of the yaml value.
    video_every_n_seconds:
 
+   # -------------------------------------------------------------------------
+   # Audio Attachments (Spur: drop mp3/wav/flac/ogg/m4a/aac/opus on the
+   # composer). The audio track is extracted with ffmpeg, cut into fixed
+   # chunks, and each chunk is described by the audio LLM (e.g. Qwen2-Audio
+   # served over the OpenAI-compatible `input_audio` API from MLX-Edge).
+   # Music videos also get a soundtrack pass so the model hears the music.
+   # Analysis runs at SEND time and is cached per file.
+   # -------------------------------------------------------------------------
+   audio:
+      chunk_seconds: 30           # 5-30; 30 matches Qwen2-Audio's native
+                                  # Whisper-encoder window (longer truncates)
+      max_chunks: 24              # budget cap; longer tracks are sampled
+                                  # evenly across the WHOLE file
+      sample_rate: 16000          # Hz; mono 16-bit WAV on the wire
+
+   # The Settings page (Audio route row) has an "Audio chunking" slider that
+   # writes chat.audio_chunk_seconds (seconds per audio-LLM call, 5-30).
+   # When set it overrides chunk_seconds here; leave it blank to keep
+   # hand-edited control of the yaml value.
+   audio_chunk_seconds:
+
    # ---------------------------------------------------------------------------
    # Story-Specific Models (Optional Specializations)
    # ---------------------------------------------------------------------------
@@ -118,6 +139,19 @@
    vision_temp: 0.9
    vision_topp: 0.95
    vision_reasoning_effort:            # Reasoning effort: low | high | max
+
+   audio_llm:                           # (Optional) Audio/music understanding
+                                        # Example: Qwen2-Audio-7B-Instruct
+                                        # served with OpenAI-compatible
+                                        # input_audio parts (vLLM,
+                                        # llama.cpp, MLX-Edge/mlx-audio).
+                                        # Describe music, lyrics, moods,
+                                        # and sounds for attached audio and
+                                        # music-video soundtracks.
+   audio_server:                        # (Optional) Host for the audio model
+   audio_temp: 0.9
+   audio_topp: 0.95
+   audio_reasoning_effort:             # Reasoning effort: low | high | max
 
    casual_llm:                          # (Optional) Simple queries or comments
    casual_temp: 0.9

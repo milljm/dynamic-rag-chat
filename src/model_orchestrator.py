@@ -72,6 +72,7 @@ class Orchestration():
         'story': 'model_reasoning_effort',
         'polisher': 'polisher_reasoning_effort',
         'vision': 'vision_reasoning_effort',
+        'audio': 'audio_reasoning_effort',
         'agent': 'agent_reasoning_effort',
         'nsfw': 'nsfw_reasoning_effort',
         'casual': 'casual_reasoning_effort',
@@ -158,6 +159,11 @@ class Orchestration():
                 'base_url': args.vision_host,
                 'model': Orchestration._role_model(args.vision_llm),
                 'temperature': args.vision_temp, 'top_p': args.vision_topp,
+            },
+            'audio': {
+                'base_url': args.audio_host,
+                'model': Orchestration._role_model(args.audio_llm),
+                'temperature': args.audio_temp, 'top_p': args.audio_topp,
             },
             'agent': {
                 'base_url': args.agent_host,

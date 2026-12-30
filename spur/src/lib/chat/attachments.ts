@@ -1,5 +1,5 @@
 import { newId } from "./id.ts";
-import { uploadVideo, usesChatPy } from "./remote.ts";
+import { uploadAudio, uploadVideo, usesChatPy } from "./remote.ts";
 import type { Attachment } from "./types";
 
 const TEXT_TYPES = new Set([
@@ -17,6 +17,7 @@ const TEXT_EXT =
   /\.(txt|md|py|json|csv|html|htm|js|ts|tsx|jsx|css|yml|yaml|toml|xml|sh|rs|go|rb|sql|log)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif|avif)$/i;
 export const VIDEO_EXT = /\.(mp4|mov|webm)$/i;
+export const AUDIO_EXT = /\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i;
 
 const VIDEO_MIMES: Record<string, string> = {
   mp4: "video/mp4",
@@ -24,10 +25,26 @@ const VIDEO_MIMES: Record<string, string> = {
   webm: "video/webm",
 };
 
+const AUDIO_MIMES: Record<string, string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/x-wav",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  opus: "audio/opus",
+};
+
 export function isVideoFile(file: File): boolean {
   const mime = (file.type || "").toLowerCase();
   if (mime.startsWith("video/")) return true;
   return VIDEO_EXT.test(file.name);
+}
+
+export function isAudioFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  if (mime.startsWith("audio/")) return true;
+  return AUDIO_EXT.test(file.name);
 }
 
 export function isImageFile(file: File): boolean {
@@ -37,8 +54,9 @@ export function isImageFile(file: File): boolean {
 }
 
 export function isAllowedFile(file: File): boolean {
-  // Videos ride on the chat.py backend (upload + ffmpeg pipeline).
+  // Videos and audio ride on the chat.py backend (upload + ffmpeg pipeline).
   if (usesChatPy() && isVideoFile(file)) return true;
+  if (usesChatPy() && isAudioFile(file)) return true;
   if (isImageFile(file)) return true;
   if (TEXT_TYPES.has(file.type)) return true;
   return TEXT_EXT.test(file.name);
@@ -47,6 +65,11 @@ export function isAllowedFile(file: File): boolean {
 export function guessVideoMime(name: string): string {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
   return VIDEO_MIMES[ext] ?? "video/mp4";
+}
+
+export function guessAudioMime(name: string): string {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  return AUDIO_MIMES[ext] ?? "audio/mpeg";
 }
 
 /** Browsers on LAN/drag-drop often omit File.type; Image() then refuses the blob. */
@@ -59,11 +82,13 @@ export function ensureFileType(file: File): File {
   if (!useless) return file;
   const mime = isVideoFile(file)
     ? guessVideoMime(file.name)
-    : IMAGE_EXT.test(file.name)
-      ? guessImageMime(file.name)
-      : TEXT_EXT.test(file.name)
-        ? "text/plain"
-        : "";
+    : isAudioFile(file)
+      ? guessAudioMime(file.name)
+      : IMAGE_EXT.test(file.name)
+        ? guessImageMime(file.name)
+        : TEXT_EXT.test(file.name)
+          ? "text/plain"
+          : "";
   if (!mime) return file;
   return new File([file], file.name, {
     type: mime,
@@ -90,6 +115,24 @@ export function guessImageMime(name: string): string {
 
 export async function fileToAttachment(file: File): Promise<Attachment> {
   const typed = ensureFileType(file);
+  if (isAudioFile(typed)) {
+    // Store bytes now (cheap transfer); ffmpeg/audio-LLM analysis waits for
+    // send. Failure here skips the file with the server's reason.
+    const upload = await uploadAudio(typed);
+    if (!upload.ok || !upload.audioId) {
+      throw new Error(upload.error || "Audio upload failed");
+    }
+    window.dispatchEvent(new Event("spur-audios"));
+    return {
+      id: newId(),
+      name: typed.name,
+      mime: typed.type || guessAudioMime(typed.name),
+      kind: "audio",
+      audioId: upload.audioId,
+      localUrl: URL.createObjectURL(typed),
+      size: typed.size,
+    };
+  }
   if (isVideoFile(typed)) {
     // Store bytes now (cheap transfer); ffmpeg/vision analysis waits for
     // send. Failure here skips the file with the server's reason.
