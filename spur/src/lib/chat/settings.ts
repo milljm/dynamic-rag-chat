@@ -45,6 +45,7 @@ const BASE_SETTINGS_KEYS = [
   "tavily_key",
   "sd_server",
   "sd_model",
+  "video_every_n_seconds",
 ] as const;
 
 /** Per-model sampling knobs (temperature / top_p / reasoning effort). */

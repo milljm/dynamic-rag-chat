@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ArrowUp, Palette, Paperclip, RefreshCw, RotateCcw, Square, X } from "lucide-react";
+import { ArrowUp, Film, Palette, Paperclip, RefreshCw, RotateCcw, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { lastUserMessage, modeOf, turnCount } from "@/lib/chat/branch-mode";
 import { postOp } from "@/lib/chat/remote";
@@ -119,6 +119,15 @@ export function Composer({
                       alt=""
                       className="size-5 rounded-[2px] object-cover"
                     />
+                  ) : att.kind === "video" && att.localUrl ? (
+                    <video
+                      src={att.localUrl}
+                      muted
+                      playsInline
+                      className="size-5 rounded-[2px] object-cover"
+                    />
+                  ) : att.kind === "video" ? (
+                    <Film className="size-3 text-muted-foreground" />
                   ) : (
                     <Paperclip className="size-3 text-muted-foreground" />
                   )}
@@ -165,7 +174,7 @@ export function Composer({
                   type="file"
                   multiple
                   className="sr-only"
-                  accept=".png,.jpg,.jpeg,.gif,.webp,.txt,.md,.py,.json,.csv,.html,.js,.ts,.css"
+                  accept=".png,.jpg,.jpeg,.gif,.webp,.mp4,.mov,.webm,.txt,.md,.py,.json,.csv,.html,.js,.ts,.css"
                   onChange={(e) => {
                     const files = [...(e.target.files ?? [])];
                     e.target.value = "";

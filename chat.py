@@ -30,6 +30,9 @@
 #     "nodejs",
 #     "fastapi",
 #     "yfinance",
+#     "faster-whisper",
+#     "av>=11,<19",
+#     "static-ffmpeg",
 # ]
 # ///
 import os

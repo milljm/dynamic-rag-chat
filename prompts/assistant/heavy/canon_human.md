@@ -15,6 +15,16 @@ A live lookup failed. Tell the user you could not fetch current information. Do 
   </FILES>
 </THIS_TURN_ATTACHMENTS>
 {% endif %}
+{% if video_summaries %}
+<VIDEO_TIMELINE - FRAME SUMMARIES + SPOKEN TRANSCRIPT. THIS IS THE WHOLE VIDEO. ANSWER QUESTIONS ABOUT IT FROM HERE, WITH [m:ss] TIMESTAMPS.>
+{{video_summaries}}
+</VIDEO_TIMELINE>
+{% endif %}
+{% if video_error %}
+<VIDEO_NOTE>
+{{video_error}}. Work with whatever video material is available; if none, say the video could not be processed. Do not invent video content.
+</VIDEO_NOTE>
+{% endif %}
 {% if include_branch %}
 <BRANCH_SNAPSHOT>
 {{include_branch}}

@@ -550,7 +550,9 @@ class PromptManager():
             or documents.get('attached_filenames')
         )
         extra = ''
-        if has_images:
+        if documents.get('has_video'):
+            extra = 'tagging_video'
+        elif has_images:
             extra = 'tagging_images'
         elif has_files:
             extra = 'tagging_files'

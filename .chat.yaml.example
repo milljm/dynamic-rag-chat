@@ -37,6 +37,30 @@
 
    embedding_llm: nomic-embed-text      # Embeddings for RAG vector database work
 
+   # -------------------------------------------------------------------------
+   # Video Attachments (Spur: drop mp4/mov/webm on the composer)
+   # Frames are sampled with ffmpeg (system install, or `pip install
+   # static-ffmpeg` fallback); audio is transcribed with faster-whisper.
+   # Analysis runs at SEND time and is cached per video.
+   # -------------------------------------------------------------------------
+   video:
+      mode: time                  # time | nth | scene
+      every_n_seconds: 5          # time mode: one frame every N seconds
+      max_frames: 120             # hard cap; sampling adapts for long videos
+      frame_height: 448           # px; frames are scaled before the vision LLM
+      batch_frames: 10            # frames per vision-LLM summary call; time
+                                  # mode auto-derives this to span ~3s of
+                                  # video per timeline line unless pinned here
+      scene_threshold: 0.3        # scene mode: 0.01 (many) .. 1.0 (few)
+      transcribe: true            # spoken-audio transcript (faster-whisper)
+      whisper_model: base.en      # tiny.en | base.en | small | medium | large-v3
+
+   # The Settings page (Vision route row) has a "Video sampling" slider that
+   # writes chat.video_every_n_seconds (one frame every N seconds, 1-10).
+   # When set it overrides every_n_seconds here; leave it blank to keep
+   # hand-edited control of the yaml value.
+   video_every_n_seconds:
+
    # ---------------------------------------------------------------------------
    # Story-Specific Models (Optional Specializations)
    # ---------------------------------------------------------------------------

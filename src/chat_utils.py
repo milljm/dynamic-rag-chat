@@ -693,6 +693,9 @@ class ChatOptions:
     tavily_key: str = 'none'
     sd_server: str = ''
     sd_model: str = ''
+    # Video sampling interval override (Settings slider). 0 = use the
+    # ``video:`` section default in .chat.yaml.
+    video_every_n_seconds: float = 0.0
     assistant_mode: bool = False
     no_rags: bool = False
     debug: bool = False
@@ -816,7 +819,7 @@ class ChatOptions:
 
     _INT_FIELDS = {'matches', 'completion_tokens', 'chat_history', 'history_sessions'}
     _FLOAT_FIELDS = {
-        'rerank_timeout',
+        'rerank_timeout', 'video_every_n_seconds',
         'model_temp', 'model_topp', 'pre_temp', 'pre_topp',
         'nsfw_temp', 'nsfw_topp', 'polisher_temp', 'polisher_topp',
         'entity_temp', 'entity_topp', 'agent_temp', 'agent_topp',
