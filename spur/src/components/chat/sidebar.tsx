@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Bot,
+  CheckCircle2,
+  Circle,
   FileText,
+  Film,
   GitBranch,
   Lock,
   PanelLeftClose,
@@ -25,7 +28,7 @@ import { SLASH_HELP } from "@/lib/chat/commands";
 import { previewCharsForWidth } from "@/lib/chat/preview-chars";
 import { listDocuments, deleteDocument, usesChatPy } from "@/lib/chat/remote";
 import type { GoldDocument } from "@/lib/chat/remote";
-import { useChatStore } from "@/lib/chat/store";
+import { useChatStore, useVideoStore } from "@/lib/chat/store";
 import type { Branch } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -260,6 +263,7 @@ export function Sidebar({
           messageN={current?.messages.length ?? 0}
           streaming={streaming}
         />
+        <VideoLibrary streaming={streaming} />
 
         <SidebarSection
           id="files"
@@ -639,6 +643,137 @@ function GoldDocuments({
       <p className="text-[10px] leading-relaxed text-muted-foreground/70">
         Files available for recall by the AI.
       </p>
+      </div>
+    </SidebarSection>
+  );
+}
+
+function fmtDuration(seconds: number): string {
+  if (!seconds) return "";
+  const total = Math.round(seconds);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m >= 60
+    ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function VideoLibrary({ streaming }: { streaming: boolean }) {
+  const videos = useVideoStore((s) => s.videos);
+  const selected = useVideoStore((s) => s.selected);
+  const loaded = useVideoStore((s) => s.loaded);
+  const refresh = useVideoStore((s) => s.refresh);
+  const toggle = useVideoStore((s) => s.toggle);
+  const remove = useVideoStore((s) => s.remove);
+
+  useEffect(() => {
+    if (streaming) return;
+    void refresh();
+  }, [streaming, refresh]);
+  useEffect(() => {
+    const onVideos = () => void refresh();
+    window.addEventListener("spur-videos", onVideos);
+    // Turn completion also refreshes the analyzed badges.
+    window.addEventListener("spur-documents", onVideos);
+    return () => {
+      window.removeEventListener("spur-videos", onVideos);
+      window.removeEventListener("spur-documents", onVideos);
+    };
+  }, [refresh]);
+
+  if (!usesChatPy() || !loaded) return null;
+
+  return (
+    <SidebarSection
+      id="videos"
+      title="Videos"
+      defaultOpen={false}
+      badge={videos.length || undefined}
+    >
+      <div className="space-y-2">
+        {videos.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            Drop a video (mp4, mov, webm) on the composer. It is analyzed when
+            you send a message about it.
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {videos.map((video) => {
+              const on = selected.includes(video.videoId);
+              return (
+                <li
+                  key={video.videoId}
+                  className={cn(
+                    "flex items-center gap-2 rounded-sm px-2 py-1.5 text-xs",
+                    on ? "bg-accent" : "bg-secondary",
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="relative size-8 shrink-0 text-muted-foreground after:absolute after:left-1/2 after:top-1/2 after:size-10 after:-translate-x-1/2 after:-translate-y-1/2 hover:text-foreground"
+                    aria-pressed={on}
+                    aria-label={`${on ? "Deselect" : "Select"} ${video.name}`}
+                    title={
+                      on
+                        ? "Deselect — next turn ignores this video"
+                        : "Select — next turn is about this video"
+                    }
+                    onClick={() => toggle(video.videoId)}
+                  >
+                    {on ? (
+                      <CheckCircle2 className="size-3.5 text-foreground" />
+                    ) : (
+                      <Circle className="size-3.5" />
+                    )}
+                  </button>
+                  {video.posterUrl ? (
+                    <img
+                      src={video.posterUrl}
+                      alt=""
+                      className="size-8 shrink-0 rounded-[2px] object-cover"
+                    />
+                  ) : (
+                    <Film className="size-3 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate" title={video.name}>
+                    {video.name}
+                  </span>
+                  {video.duration > 0 && (
+                    <span className="font-mono text-[10px] tabular-nums text-muted-foreground/50">
+                      {fmtDuration(video.duration)}
+                    </span>
+                  )}
+                  <span
+                    className={cn(
+                      "shrink-0 rounded-sm px-1 py-0.5 text-[9px] uppercase tracking-wide",
+                      video.analyzed
+                        ? "bg-primary/10 text-primary"
+                        : "bg-muted text-muted-foreground",
+                    )}
+                  >
+                    {video.analyzed ? "analyzed" : "new"}
+                  </span>
+                  <button
+                    type="button"
+                    className="relative size-8 shrink-0 text-muted-foreground after:absolute after:left-1/2 after:top-1/2 after:size-10 after:-translate-x-1/2 after:-translate-y-1/2 hover:text-destructive"
+                    aria-label={`Delete ${video.name}`}
+                    onClick={async () => {
+                      if (!window.confirm(`Delete ${video.name}?`)) return;
+                      await remove(video.videoId);
+                      toast.success(`Deleted ${video.name}`);
+                    }}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="text-[10px] leading-relaxed text-muted-foreground/70">
+          Select the video(s) the next message is about. Analysis runs once
+          and is reused afterwards.
+        </p>
       </div>
     </SidebarSection>
   );

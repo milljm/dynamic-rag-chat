@@ -1,14 +1,20 @@
 import type { Attachment, Branch, ChatSnapshot, Message, Mode, StreamMetrics } from "./types";
 
+/** Vite injects import.meta.env; node --test runs the raw module without it. */
+function metaEnv(): Record<string, string | boolean | undefined> {
+  return (import.meta as { env?: Record<string, string | boolean | undefined> })
+    .env ?? {};
+}
+
 export function chatPyOrigin(): string {
-  const raw = (import.meta.env.VITE_CHAT_API as string | undefined) ?? "";
+  const raw = (metaEnv().VITE_CHAT_API as string | undefined) ?? "";
   return raw.trim().replace(/\/+$/, "");
 }
 
 export function usesChatPy(): boolean {
   // Explicit origin (split-dev) or production build served by spur-server.
   if (chatPyOrigin()) return true;
-  return import.meta.env.PROD === true;
+  return metaEnv().PROD === true;
 }
 
 function url(path: string): string {
@@ -200,6 +206,45 @@ export async function listDocuments(): Promise<GoldDocument[]> {
 
 export async function deleteDocument(name: string): Promise<RemoteOp> {
   return postOp("/api/documents/delete", { name });
+}
+
+export type VideoRecord = {
+  videoId: string;
+  name: string;
+  mime: string;
+  size: number;
+  duration: number;
+  analyzed: boolean;
+  posterUrl: string;
+};
+
+/** Raw-bytes upload; the server stores the file, analysis waits for send. */
+export async function uploadVideo(
+  file: File,
+): Promise<{ ok: boolean; videoId?: string; error?: string }> {
+  const res = await fetch(
+    url(`/api/upload/video?name=${encodeURIComponent(file.name)}`),
+    { method: "POST", body: await file.arrayBuffer() },
+  );
+  let json: { ok?: boolean; videoId?: string; error?: string } = {};
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    /* empty body */
+  }
+  if (!res.ok && !json.error) json.error = `Upload failed (${res.status})`;
+  return { ok: Boolean(json.ok), videoId: json.videoId, error: json.error };
+}
+
+export async function listVideos(): Promise<VideoRecord[]> {
+  const res = await fetch(url("/api/videos"));
+  if (!res.ok) return [];
+  const json = (await res.json()) as { videos?: VideoRecord[] };
+  return Array.isArray(json.videos) ? json.videos : [];
+}
+
+export async function deleteVideo(videoId: string): Promise<RemoteOp> {
+  return postOp("/api/videos/delete", { videoId });
 }
 
 export type PromptKind = "system" | "human";

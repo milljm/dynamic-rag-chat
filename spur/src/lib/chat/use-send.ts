@@ -11,7 +11,7 @@ import {
 import { parseComposerInput, parseIncludes, SLASH_HELP } from "./commands";
 import { retrieve } from "./rag";
 import { chatPyOrigin, postOp, usesChatPy } from "./remote";
-import { ragFromPending, useChatStore } from "./store";
+import { ragFromPending, useChatStore, useVideoStore } from "./store";
 import { createPatchQueue } from "./patch-queue";
 import { streamChat, streamSse } from "./stream";
 import { feedThink } from "./think";
@@ -606,6 +606,25 @@ async function generateViaChatPy(
     ? lastUserMessage(useChatStore.getState().branches[originId]?.messages ?? [])
         ?.attachments ?? []
     : store.pendingAttachments;
+  // Videos radio-selected in the sidebar library ride along as attachment
+  // records; fresh drops win dedupe so nothing is sent twice. Regenerate
+  // replays the recorded turn attachments, selection changes excluded.
+  const videoState = useVideoStore.getState();
+  const pendingVideoIds = new Set(
+    pending.filter((a) => a.kind === "video").map((a) => a.videoId),
+  );
+  const libraryVideos: Attachment[] = videoState.videos
+    .filter((v) => videoState.selected.includes(v.videoId))
+    .filter((v) => !pendingVideoIds.has(v.videoId))
+    .map((v) => ({
+      id: `lib-${v.videoId}`,
+      name: v.name,
+      mime: v.mime,
+      kind: "video" as const,
+      videoId: v.videoId,
+      size: v.size,
+    }));
+  const turnAttachments: Attachment[] = [...pending, ...libraryVideos];
   const flags: TurnFlags | undefined =
     agent || useSd || noContext || opts.ooc || opts.includeBranch
       ? {
@@ -619,13 +638,13 @@ async function generateViaChatPy(
 
   if (!opts.regenerate) {
     const trimmed = opts.text.trim();
-    if (!trimmed && pending.length === 0) return;
+    if (!trimmed && turnAttachments.length === 0) return;
     store.appendMessage(
       {
         id: crypto.randomUUID(),
         role: "user",
         content: trimmed || "(attachment)",
-        attachments: pending.length ? pending : undefined,
+        attachments: turnAttachments.length ? turnAttachments : undefined,
         flags,
         createdAt: Date.now(),
       },
@@ -703,12 +722,13 @@ async function generateViaChatPy(
         includeBranch: opts.includeBranch,
         images,
         files,
-        attachments: pending.map((a) => ({
+        attachments: turnAttachments.map((a) => ({
           id: a.id,
           name: a.name,
           mime: a.mime,
           kind: a.kind,
           size: a.size,
+          videoId: a.kind === "video" ? a.videoId : undefined,
           text: a.kind === "text" ? a.text : undefined,
           // dataUrl stays in `images` for vision; pickling it truncates history.
           dataUrl: a.kind === "image" ? a.dataUrl : undefined,

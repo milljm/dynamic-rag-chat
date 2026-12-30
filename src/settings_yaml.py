@@ -48,7 +48,7 @@ TUNING_KEYS = tuple(
 )
 
 ALL_KEYS = CORE_KEYS + ROUTE_LLM_KEYS + ROUTE_SERVER_KEYS + TUNING_KEYS + (
-    'tavily_key', 'sd_server', 'sd_model',
+    'tavily_key', 'sd_server', 'sd_model', 'video_every_n_seconds',
 )
 
 _BLANK = frozenset({'', 'none', 'not_set', 'null', '~'})

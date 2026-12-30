@@ -26,6 +26,8 @@ import json
 import mimetypes
 import os
 import queue
+import re
+import shutil
 import sys
 import threading
 import time
@@ -55,6 +57,11 @@ from src.think_tags import ThinkFeed
 from src.gold_fetch import MAX_GOLD_FETCHES, recall_status
 from src.search_fetch import MidTurnFeed, MAX_SEARCH_FETCHES, search_status
 from src.attachment_store import list_attachments
+from src.video_pipeline import (
+    VIDEO_MIMES, VideoConfig, VideoPipelineError, analysis_dir, analyze_video,
+    build_timeline, key_frame_data_urls, poster_data_url, video_path,
+)
+from src.video_store import VideoStore
 from src.chat_utils import (
     HISTORY_META_KEYS,
     CommonUtils,
@@ -296,6 +303,52 @@ def _vector_dir() -> str:
     if not os.path.isabs(vdir):
         vdir = os.path.join(ROOT, vdir)
     return vdir
+
+
+def _video_config(chat: Chat | None = None) -> VideoConfig:
+    """``video:`` section of .chat.yaml -> VideoConfig (flat keys).
+
+    The Settings-page slider writes ``chat.video_every_n_seconds``; when
+    set (> 0) it overrides the section's ``every_n_seconds``.
+    """
+    path = Path(ROOT) / '.chat.yaml'
+    raw: dict = {}
+    if path.is_file():
+        try:
+            # pylint: disable=import-outside-toplevel
+            import yaml
+            doc = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
+            section = doc.get('video')
+            raw = section if isinstance(section, dict) else {}
+        except Exception:  # pylint: disable=broad-exception-caught
+            raw = {}
+    cfg = VideoConfig.from_mapping(raw)
+    if chat is not None:
+        override = float(getattr(chat.opts, 'video_every_n_seconds', 0) or 0)
+        if override > 0:
+            cfg.every_n_seconds = override
+    # Re-derive the timeline batch span from the final interval (the slider
+    # override above may have changed it); no-op when batch_frames is pinned.
+    cfg.resolve()
+    return cfg
+
+
+def _video_store(chat: Chat) -> VideoStore | None:
+    """Per-branch Chroma store for video summaries (None without Chat)."""
+    try:
+        rag = chat.session.context.rag
+        branch = CommonUtils.active_branch(_history(chat))
+        return VideoStore(rag, str(branch))
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+
+
+def _vision_llm(chat: Chat):
+    """The configured vision ChatOpenAI, or None."""
+    try:
+        return chat.session.renderer.orchestrator.get_model('vision')
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
 
 
 def read_hist() -> dict:
@@ -749,10 +802,14 @@ def _slim_attachments(vector_dir: str, attachments: list | None) -> list[dict]:
             continue
         rec = {
             k: raw[k]
-            for k in ('id', 'name', 'mime', 'kind', 'size', 'prompt', 'negative')
+            for k in ('id', 'name', 'mime', 'kind', 'size', 'prompt',
+                      'negative', 'videoId')
             if raw.get(k) is not None
         }
         rec.setdefault('id', uuid.uuid4().hex)
+        if rec.get('kind') == 'video':
+            # Videos stay on disk; only the reference is kept in history.
+            raw.pop('dataUrl', None)
         rec.setdefault('kind', 'image' if raw.get('dataUrl') else 'text')
         if rec.get('kind') == 'text' and raw.get('text'):
             rec['text'] = str(raw['text'])[:100_000]
@@ -786,6 +843,15 @@ def _hydrate_attachments(vector_dir: str, attachments: list | None) -> list:
             continue
         row = dict(rec)
         row.pop('dataUrl', None)
+        if row.get('kind') == 'video' and row.get('videoId'):
+            # Re-render chips from a small poster; the video never returns.
+            ext = os.path.splitext(str(row.get('name') or ''))[1].lower()
+            try:
+                vpath = video_path(vector_dir, str(row['videoId']), ext)
+                if vpath.is_file():
+                    row['dataUrl'] = poster_data_url(vpath, size=640)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
         rel = row.get('file')
         if rel:
             path = os.path.join(vector_dir, rel) if not os.path.isabs(str(rel)) else str(rel)
@@ -1114,6 +1180,147 @@ async def api_documents_delete(request: Request) -> JSONResponse:
     return JSONResponse({'ok': True, 'error': None, 'message': f'Deleted {name}'})
 
 
+def _videos_root() -> Path:
+    return Path(_vector_dir()) / 'uploads' / 'videos'
+
+
+def _video_manifest(root: Path, video_id: str) -> dict:
+    """Sidecar {name, mime, size} written at upload time."""
+    path = root / f'{video_id}.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _video_library_records() -> list[dict]:
+    """Uploaded videos + analyzed state + posters (for the Videos widget)."""
+    root = _videos_root()
+    store = None
+    try:
+        store = _video_store(get_chat())
+    except Exception:  # pylint: disable=broad-exception-caught
+        store = None
+    analyzed: dict[str, dict] = {}
+    if store is not None:
+        try:
+            analyzed = {row['video_id']: row for row in store.list_videos()}
+        except Exception:  # pylint: disable=broad-exception-caught
+            analyzed = {}
+    records: list[dict] = []
+    if not root.is_dir():
+        return records
+    for fpath in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        ext = fpath.suffix.lower()
+        if not fpath.is_file() or ext not in VIDEO_MIMES:
+            continue
+        video_id = fpath.stem
+        manifest = _video_manifest(root, video_id)
+        state = analyzed.get(video_id) or {}
+        try:
+            size = fpath.stat().st_size
+        except OSError:
+            size = 0
+        try:
+            poster = poster_data_url(str(fpath), size=640)
+        except Exception:  # pylint: disable=broad-exception-caught
+            poster = ''
+        records.append({
+            'videoId': video_id,
+            'name': str(manifest.get('name') or fpath.name),
+            'mime': str(manifest.get('mime') or VIDEO_MIMES[ext]),
+            'size': size,
+            'duration': state.get('duration') or 0.0,
+            'analyzed': bool(video_id in analyzed),
+            'posterUrl': poster,
+        })
+    return records
+
+
+@app.get('/api/videos')
+def api_videos() -> dict[str, Any]:
+    """The video library (uploads + analysis state + poster thumbnails)."""
+    return {'videos': _video_library_records()}
+
+
+@app.post('/api/upload/video')
+async def api_video_upload(request: Request, name: str = '') -> JSONResponse:
+    """Raw-bytes upload (no multipart dependency); name carries the ext.
+
+    Storage only — analysis happens at send time.
+    """
+    base = os.path.basename(name or '').strip()
+    ext = os.path.splitext(base)[1].lower()
+    if ext not in VIDEO_MIMES:
+        return JSONResponse({
+            'ok': False,
+            'error': f'Unsupported video type: {ext or "unknown"} '
+                     f'(mp4, mov, webm only)',
+        }, status_code=400)
+    blob = await request.body()
+    max_bytes = 2 * 1024 * 1024 * 1024
+    if not blob:
+        return JSONResponse({'ok': False, 'error': 'Empty upload'},
+                            status_code=400)
+    if len(blob) > max_bytes:
+        return JSONResponse({'ok': False, 'error': 'Video exceeds 2GB'},
+                            status_code=413)
+    video_id = uuid.uuid4().hex
+    root = _videos_root()
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        (root / f'{video_id}{ext}').write_bytes(blob)
+        (root / f'{video_id}.json').write_text(json.dumps({
+            'name': base,
+            'mime': VIDEO_MIMES[ext],
+            'size': len(blob),
+        }), encoding='utf-8')
+    except OSError as exc:
+        return JSONResponse({'ok': False, 'error': f'Storage failed: {exc}'},
+                            status_code=500)
+    return JSONResponse({
+        'ok': True, 'videoId': video_id, 'name': base,
+        'mime': VIDEO_MIMES[ext], 'size': len(blob),
+    })
+
+
+@app.post('/api/videos/delete')
+async def api_videos_delete(request: Request) -> JSONResponse:
+    """Remove one video: file, manifest, frames, analysis, RAG entries."""
+    body = await request.json()
+    video_id = str(body.get('videoId') or '')
+    if not re.fullmatch(r'[0-9a-f]{8,64}', video_id):
+        return JSONResponse({'ok': False, 'error': 'Invalid video id'},
+                            status_code=400)
+    root = _videos_root()
+    removed = 0
+    for fpath in list(root.glob(f'{video_id}.*')) if root.is_dir() else []:
+        try:
+            fpath.unlink()
+            removed += 1
+        except OSError:
+            pass
+    frames = analysis_dir(_vector_dir(), video_id)
+    if frames.is_dir():
+        shutil.rmtree(frames, ignore_errors=True)
+        removed += 1
+    store = None
+    try:
+        store = _video_store(get_chat())
+    except Exception:  # pylint: disable=broad-exception-caught
+        store = None
+    if store is not None:
+        try:
+            removed += store.delete_video(video_id)
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+    return JSONResponse({
+        'ok': True, 'error': None, 'message': f'Video deleted',
+        'removed': removed,
+    })
+
+
 @app.get('/api/generated/{name}')
 def api_generated(name: str):
     """PNG written by the Stable Diffusion agent."""
@@ -1289,7 +1496,76 @@ async def api_character_sheet_save(request: Request) -> JSONResponse:
     })
 
 
-def _prepare_chat_documents(chat, body: dict) -> tuple[dict, list]:
+def _analyze_turn_videos(chat: Chat, documents: dict, records: list[dict],
+                         notes: queue.Queue | None) -> None:
+    """Blocking full-video analysis for every video referenced this turn.
+
+    Runs before prompt packing: the answering model sees the whole summary
+    + transcript timeline, never raw pixels of a file it cannot open.
+    """
+    def push(msg: str) -> None:
+        if notes is not None:
+            notes.put(('status', str(msg)))
+
+    vector_dir = _vector_dir()
+    analyses = []
+    for idx, rec in enumerate(records, start=1):
+        video_id = str(rec.get('videoId') or '')
+        name = str(rec.get('name') or video_id)
+        ext = os.path.splitext(name)[1].lower() or '.mp4'
+        if generation_stopped():
+            documents['video_error'] = 'Video analysis stopped.'
+            return
+        try:
+            path = video_path(vector_dir, video_id, ext)
+        except VideoPipelineError as exc:
+            push(f'Video skipped: {exc}')
+            documents['video_error'] = str(exc)
+            continue
+        if not path.is_file():
+            push(f'Video file missing: {name}')
+            documents['video_error'] = f'Video file missing: {name}'
+            continue
+        push(f'Analyzing video {idx}/{len(records)}: {name}')
+        try:
+            analysis = analyze_video(
+                path, vector_dir, llm=_vision_llm(chat),
+                cfg=_video_config(chat), cancel=generation_stopped,
+                progress=push, video_id=video_id, display_name=name,
+            )
+        except VideoPipelineError as exc:
+            if generation_stopped():
+                documents['video_error'] = 'Video analysis stopped.'
+                return
+            push(f'Video analysis failed for {name}: {exc}')
+            documents['video_error'] = f'Video analysis failed: {exc}'
+            continue
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            push(f'Video analysis failed for {name}: {exc}')
+            documents['video_error'] = f'Video analysis failed: {exc}'
+            continue
+        analyses.append(analysis)
+        CommonUtils.record_attachment(documents, name, kind='video')
+        store = _video_store(chat)
+        if store is not None:
+            try:
+                store.store_analysis(analysis)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass  # semantic recall is optional; timeline still injected
+    if not analyses:
+        return
+    documents['video_summaries'] = build_timeline(analyses)
+    documents['has_video'] = True
+    documents['video_count'] = len(analyses)
+    if _vision_llm(chat) is not None:
+        images = documents.setdefault('dynamic_images', [])
+        for analysis in analyses:
+            images.extend(key_frame_data_urls(analysis, vector_dir, count=6))
+
+
+def _prepare_chat_documents(chat, body: dict,
+                            notes: queue.Queue | None = None,
+                            ) -> tuple[dict, list]:
     """Run prepare_turn / no-context and stamp uploads, includes, agent flags."""
     prompt = str(body.get('text') or '')
     parsed = parse_user_input(prompt)
@@ -1338,6 +1614,14 @@ def _prepare_chat_documents(chat, body: dict) -> tuple[dict, list]:
             CommonUtils.record_attachment(
                 documents, str(att.get('name') or 'image'), kind='image',
             )
+    # Video attachments: BLOCKING full-video analysis before answering.
+    video_recs = [
+        a for a in (body.get('attachments') or [])
+        if isinstance(a, dict) and a.get('kind') == 'video'
+        and str(a.get('videoId') or '')
+    ]
+    if video_recs and not documents.get('no_context'):
+        _analyze_turn_videos(chat, documents, video_recs, notes)
     if not documents.get('no_context'):
         chat.session.context.ingest_user_attachments(documents, meta)
     if body.get('includeBranch'):
@@ -1601,9 +1885,25 @@ async def api_chat(request: Request) -> StreamingResponse:
                 'type': 'status',
                 'message': 'RAG Processing…',
             }).encode()
-            documents, meta = await asyncio.to_thread(
-                _prepare_chat_documents, chat, body,
-            )
+            # Prepare runs in a thread; drain its status notes while it
+            # works so video analysis progress reaches the UI live.
+            prepare_task = asyncio.create_task(asyncio.to_thread(
+                _prepare_chat_documents, chat, body, notes,
+            ))
+            while not prepare_task.done():
+                try:
+                    kind, payload = notes.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.05)
+                    continue
+                yield _hook_sse(kind, payload)
+            documents, meta = await prepare_task
+            while True:
+                try:
+                    kind, payload = notes.get_nowait()
+                except queue.Empty:
+                    break
+                yield _hook_sse(kind, payload)
             if regenerate:
                 documents['regenerate'] = True
             rag_ids = _rag_ids_for_turn(documents, body)

@@ -271,6 +271,33 @@ function SliderRow({
   );
 }
 
+/** One-frame-every-N-seconds slider for video analysis (vision route).
+ *  Density is bounded server-side by the max_frames budget, which always
+ *  stretches the interval to keep coverage over the WHOLE video. */
+function VideoSamplingSlider({
+  values,
+  patch,
+}: {
+  values: SettingsValues;
+  patch: (key: SettingsKey, value: string) => void;
+}) {
+  const seconds = Math.min(
+    10,
+    Math.max(1, Math.round(numFrom(values.video_every_n_seconds, 5))),
+  );
+  return (
+    <SliderRow
+      label="Video sampling"
+      display={`every ${seconds}s · ${(1 / seconds).toFixed(2)} fps`}
+      min={1}
+      max={10}
+      step={1}
+      value={seconds}
+      onChange={(v) => patch("video_every_n_seconds", String(v))}
+    />
+  );
+}
+
 /** Temperature / top_p / reasoning-effort sliders below one model. */
 function ModelTuning({
   keys,
@@ -815,6 +842,9 @@ function SettingsPanel({
                           effective={effective}
                           patch={patch}
                         />
+                      ) : null}
+                      {row.id === "vision" ? (
+                        <VideoSamplingSlider values={values} patch={patch} />
                       ) : null}
                       {row.id === "agent" ? (
                         <Field

@@ -26,3 +26,6 @@ streamlit
 nodejs
 fastapi
 uvicorn
+faster-whisper>=1.0,<2
+av>=11,<19
+static-ffmpeg

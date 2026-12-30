@@ -1,4 +1,5 @@
 import { newId } from "./id.ts";
+import { uploadVideo, usesChatPy } from "./remote.ts";
 import type { Attachment } from "./types";
 
 const TEXT_TYPES = new Set([
@@ -15,6 +16,19 @@ const TEXT_TYPES = new Set([
 const TEXT_EXT =
   /\.(txt|md|py|json|csv|html|htm|js|ts|tsx|jsx|css|yml|yaml|toml|xml|sh|rs|go|rb|sql|log)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|heic|heif|avif)$/i;
+export const VIDEO_EXT = /\.(mp4|mov|webm)$/i;
+
+const VIDEO_MIMES: Record<string, string> = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+};
+
+export function isVideoFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  if (mime.startsWith("video/")) return true;
+  return VIDEO_EXT.test(file.name);
+}
 
 export function isImageFile(file: File): boolean {
   const mime = (file.type || "").toLowerCase();
@@ -23,9 +37,16 @@ export function isImageFile(file: File): boolean {
 }
 
 export function isAllowedFile(file: File): boolean {
+  // Videos ride on the chat.py backend (upload + ffmpeg pipeline).
+  if (usesChatPy() && isVideoFile(file)) return true;
   if (isImageFile(file)) return true;
   if (TEXT_TYPES.has(file.type)) return true;
   return TEXT_EXT.test(file.name);
+}
+
+export function guessVideoMime(name: string): string {
+  const ext = name.split(".").pop()?.toLowerCase() ?? "";
+  return VIDEO_MIMES[ext] ?? "video/mp4";
 }
 
 /** Browsers on LAN/drag-drop often omit File.type; Image() then refuses the blob. */
@@ -36,11 +57,13 @@ export function ensureFileType(file: File): File {
     current === "application/octet-stream" ||
     current === "application/octetstream";
   if (!useless) return file;
-  const mime = IMAGE_EXT.test(file.name)
-    ? guessImageMime(file.name)
-    : TEXT_EXT.test(file.name)
-      ? "text/plain"
-      : "";
+  const mime = isVideoFile(file)
+    ? guessVideoMime(file.name)
+    : IMAGE_EXT.test(file.name)
+      ? guessImageMime(file.name)
+      : TEXT_EXT.test(file.name)
+        ? "text/plain"
+        : "";
   if (!mime) return file;
   return new File([file], file.name, {
     type: mime,
@@ -67,6 +90,24 @@ export function guessImageMime(name: string): string {
 
 export async function fileToAttachment(file: File): Promise<Attachment> {
   const typed = ensureFileType(file);
+  if (isVideoFile(typed)) {
+    // Store bytes now (cheap transfer); ffmpeg/vision analysis waits for
+    // send. Failure here skips the file with the server's reason.
+    const upload = await uploadVideo(typed);
+    if (!upload.ok || !upload.videoId) {
+      throw new Error(upload.error || "Video upload failed");
+    }
+    window.dispatchEvent(new Event("spur-videos"));
+    return {
+      id: newId(),
+      name: typed.name,
+      mime: typed.type || guessVideoMime(typed.name),
+      kind: "video",
+      videoId: upload.videoId,
+      localUrl: URL.createObjectURL(typed),
+      size: typed.size,
+    };
+  }
   if (isImageFile(typed)) {
     const dataUrl = await imageDataUrl(typed);
     return {

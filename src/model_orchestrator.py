@@ -233,8 +233,10 @@ class Orchestration():
 
     @staticmethod
     def _requires_vision(documents)->bool:
-        """True when the turn includes attached images."""
+        """True when the turn includes attached images or an analyzed video."""
         if documents.get('dynamic_images', []):
+            return True
+        if documents.get('has_video'):
             return True
         return False
 

@@ -598,7 +598,20 @@ const MessageBubble = memo(function MessageBubble({
           <ul className="mb-2 space-y-1">
             {message.attachments.map((att) => (
               <li key={att.id} className="text-xs text-muted-foreground">
-                {att.name}
+                {att.kind === "video" ? (
+                  <span className="flex items-center gap-1">
+                    {att.dataUrl && (
+                      <img
+                        src={att.dataUrl}
+                        alt=""
+                        className="inline size-8 rounded-[2px] object-cover align-middle"
+                      />
+                    )}
+                    {att.name}
+                  </span>
+                ) : (
+                  att.name
+                )}
                 {att.kind === "image" && att.dataUrl && (
                   <ChatImage
                     src={att.dataUrl}

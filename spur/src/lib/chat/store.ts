@@ -22,11 +22,14 @@ import {
 } from "./branch-mode";
 import { chunkText } from "./rag";
 import {
+  deleteVideo as deleteVideoRemote,
   getSession,
+  listVideos,
   mergeRemoteSnapshot,
   postOp,
   sessionToSnapshot,
   usesChatPy,
+  type VideoRecord,
 } from "./remote";
 import { seedSnapshot } from "./seed";
 import type {
@@ -317,3 +320,50 @@ export function ragFromPending(pending: Attachment[]): RagChunk[] {
   }
   return chunks;
 }
+
+type VideoLibraryStore = {
+  /** Server-side uploaded videos (uploads/videos/), with posters. */
+  videos: VideoRecord[];
+  /** Video ids radio-selected as "what this turn is about". */
+  selected: string[];
+  loaded: boolean;
+  refresh: () => Promise<void>;
+  toggle: (videoId: string) => void;
+  remove: (videoId: string) => Promise<void>;
+};
+
+/** Server-derived, session-only state — deliberately outside the persisted
+ *  snapshot: the library lives in vector_data/uploads/videos. */
+export const useVideoStore = create<VideoLibraryStore>()((set) => ({
+  videos: [],
+  selected: [],
+  loaded: false,
+  refresh: async () => {
+    if (!usesChatPy()) return;
+    try {
+      const videos = await listVideos();
+      set((s) => ({
+        videos,
+        loaded: true,
+        selected: s.selected.filter((id) =>
+          videos.some((v) => v.videoId === id),
+        ),
+      }));
+    } catch {
+      set({ loaded: true });
+    }
+  },
+  toggle: (videoId) =>
+    set((s) => ({
+      selected: s.selected.includes(videoId)
+        ? s.selected.filter((id) => id !== videoId)
+        : [...s.selected, videoId],
+    })),
+  remove: async (videoId) => {
+    await deleteVideoRemote(videoId);
+    set((s) => ({
+      videos: s.videos.filter((v) => v.videoId !== videoId),
+      selected: s.selected.filter((id) => id !== videoId),
+    }));
+  },
+}));
