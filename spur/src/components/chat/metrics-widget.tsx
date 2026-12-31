@@ -29,8 +29,8 @@ import {
   historyFromSamples,
   lastValue,
   metricSeries,
-  niceMax,
   perfSamples,
+  robustYMax,
   type MetricDef,
   type PerfTurn,
 } from "@/lib/chat/perf";
@@ -76,18 +76,17 @@ const PerfChart = memo(function PerfChart({
   const innerW = Math.max(0, width - PAD.l - PAD.r);
   const innerH = CHART_H - PAD.t - PAD.b;
 
-  const yMax = useMemo(() => {
-    let m = 0;
-    const scan = (arr: (number | null)[]) => {
-      for (const v of arr) if (v != null && Number.isFinite(v)) m = Math.max(m, v);
-    };
-    scan(series);
-    if (alt) scan(alt);
-    return niceMax(m);
-  }, [series, alt]);
+  // Robust axis top: one outlier (e.g. the first TTFT after a program
+  // restart, which pays one-time model-load cost) must not flatten the whole
+  // history against the floor. Values above the top are clamped to the upper
+  // edge and drawn off-scale (see buildDots); tooltips keep the true value.
+  const yMax = useMemo(
+    () => robustYMax(alt ? [...series, ...alt] : series),
+    [series, alt],
+  );
 
   const xAt = (i: number) => PAD.l + (maxTurn <= 1 ? innerW / 2 : (i / (maxTurn - 1)) * innerW);
-  const yAt = (v: number) => PAD.t + (1 - v / yMax) * innerH;
+  const yAt = (v: number) => PAD.t + (1 - Math.min(v, yMax) / yMax) * innerH;
 
   const buildPath = (arr: (number | null)[]) => {
     let d = "";
@@ -98,11 +97,33 @@ const PerfChart = memo(function PerfChart({
     return d;
   };
   const dotR = maxTurn > 60 ? 1.5 : 2.25;
-  const buildDots = (arr: (number | null)[], cls: string): ReactNode[] => {
+  const buildDots = (
+    arr: (number | null)[],
+    fillCls: string,
+    strokeCls: string,
+  ): ReactNode[] => {
     const out: ReactNode[] = [];
     arr.forEach((v, i) => {
       if (v == null || !Number.isFinite(v)) return;
-      out.push(<circle key={`${cls}-${i}`} cx={xAt(i)} cy={yAt(v)} r={dotR} className={cls} />);
+      if (v > yMax) {
+        // Off-scale: pinned to the top edge as a hollow, faded ring — the
+        // spike stays visible without rescaling the axis around it.
+        out.push(
+          <circle
+            key={`${fillCls}-${i}`}
+            cx={xAt(i)}
+            cy={PAD.t}
+            r={dotR + 1}
+            fillOpacity={0.25}
+            strokeWidth={1}
+            className={cn(fillCls, strokeCls)}
+          />,
+        );
+        return;
+      }
+      out.push(
+        <circle key={`${fillCls}-${i}`} cx={xAt(i)} cy={yAt(v)} r={dotR} className={fillCls} />,
+      );
     });
     return out;
   };
@@ -210,8 +231,8 @@ const PerfChart = memo(function PerfChart({
               className="stroke-chart-alt"
             />
           ) : null}
-          {buildDots(series, "fill-chart-line")}
-          {alt ? buildDots(alt, "fill-chart-alt") : null}
+          {buildDots(series, "fill-chart-line", "stroke-chart-line")}
+          {alt ? buildDots(alt, "fill-chart-alt", "stroke-chart-alt") : null}
           {hover != null ? (
             <line
               x1={hoverX}
@@ -258,7 +279,18 @@ const PerfChart = memo(function PerfChart({
               <span className={cn("size-1.5 shrink-0 rounded-full", dotCls)} />
               <span className="text-muted-foreground">{name}</span>
               <span className={cn("ml-auto pl-3 font-medium", textCls)}>
-                {v != null && Number.isFinite(v) ? metric.fmt(v) : "—"}
+                {v != null && Number.isFinite(v) ? (
+                  <>
+                    {metric.fmt(v)}
+                    {v > yMax ? (
+                      <span className="ml-0.5 text-muted-foreground" title="Above scale">
+                        ↑
+                      </span>
+                    ) : null}
+                  </>
+                ) : (
+                  "—"
+                )}
               </span>
             </div>
           ))}

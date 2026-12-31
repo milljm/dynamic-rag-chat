@@ -11,6 +11,7 @@ import {
   niceMax,
   perfHistory,
   perfSamples,
+  robustYMax,
 } from "./perf.ts";
 import type { Message, StreamMetrics } from "./types.ts";
 
@@ -140,6 +141,35 @@ test("niceMax rounds to a tidy grid top", () => {
   assert.equal(niceMax(3), 5);
   assert.equal(niceMax(12), 20);
   assert.equal(niceMax(230), 500);
+});
+
+test("robustYMax keeps the raw-max axis for tame spreads", () => {
+  // Every point in the same magnitude: identical to niceMax(max).
+  assert.equal(robustYMax([1, 2, 3]), niceMax(3));
+  assert.equal(robustYMax([0.1, 0.12, 0.17]), niceMax(0.17));
+  // Gaps and non-finite values are ignored, not treated as zeros.
+  assert.equal(robustYMax([null, 3, null]), niceMax(3));
+  assert.equal(robustYMax([null, NaN, null]), 1);
+  assert.equal(robustYMax([]), 1);
+});
+
+test("robustYMax ignores a single outlier when sizing the axis", () => {
+  // The restart case: eight ~0.1s TTFTs, then a 40s model-warm-up turn.
+  // The raw max (niceMax(40) = 50) would flatten the history to the floor;
+  // the robust top keeps the history readable.
+  const series = [0.1, 0.11, 0.1, 0.12, 0.1, 0.17, 0.1, 0.11, 40];
+  assert.equal(robustYMax(series), niceMax(0.17));
+  // The outlier stays far above the axis so the caller can clamp + mark it.
+  assert.ok(robustYMax(series) < 40);
+});
+
+test("robustYMax degrades gracefully when outliers dominate", () => {
+  // All-but-one point huge: P90 still lands on the outlier magnitude.
+  const series = [40, 40, 40, 40, 40, 40, 40, 40, 0.1];
+  assert.equal(robustYMax(series), niceMax(40));
+  // Exactly two points, one outlier: the small point wins the scale and the
+  // spike is left to the caller's off-scale clamp (same as the widget case).
+  assert.equal(robustYMax([0.1, 40]), niceMax(0.1));
 });
 
 test("fmtTick compacts without float noise", () => {

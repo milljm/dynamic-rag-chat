@@ -235,6 +235,33 @@ export function niceMax(v: number): number {
   return step * exp;
 }
 
+/**
+ * Robust chart top: a tidy grid max derived from a high percentile of the
+ * series instead of its raw max, so a single outlier cannot flatten every
+ * other point against the floor. The real-world case is TTFT on the first
+ * send after a program restart — that one turn pays the one-time model
+ * load/warm-up cost, and scaling to its raw value made the whole history
+ * render as a flat line at zero. Values above the returned max are expected
+ * to be clamped to the top of the plot and marked off-scale by the caller.
+ *
+ * Tame spreads (max ≤ 1.5 × P90) still scale to the raw max, so ordinary
+ * charts keep the exact axis they had before.
+ */
+export function robustYMax(series: (number | null)[]): number {
+  const vals: number[] = [];
+  for (const v of series) {
+    if (v != null && Number.isFinite(v) && v > 0) vals.push(v);
+  }
+  if (!vals.length) return 1;
+  vals.sort((a, b) => a - b);
+  const max = vals[vals.length - 1];
+  // Index floor(0.9 × (n-1)) drops the top decile of points, so with 10+
+  // samples a single outlier never defines the scale; with fewer samples it
+  // sits just below the max and the 1.5× spread check keeps the raw max.
+  const p90 = vals[Math.floor(0.9 * (vals.length - 1))];
+  return niceMax(max <= p90 * 1.5 ? max : p90);
+}
+
 /** Compact tick label (2 significant digits below 10; no float noise). */
 export function fmtTick(v: number): string {
   if (v >= 1000) return `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k`;
