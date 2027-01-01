@@ -130,7 +130,7 @@ test("mergeRemoteSnapshot does not drop a branch the client already streamed", (
   assert.equal(merged.branches.story.messages[0].content.includes("```js"), true);
 });
 
-test("session snapshot keeps ragIds, recalled, searched, and ragEntryIds", () => {
+test("session snapshot keeps ragIds, recalled, searched, scraped, and ragEntryIds", () => {
   const snap = sessionToSnapshot({
     currentId: "story",
     branches: {
@@ -147,6 +147,7 @@ test("session snapshot keeps ragIds, recalled, searched, and ragEntryIds", () =>
             ragIds: ["notes.md"],
             recalled: ["notes.md"],
             searched: ["NVDA share price"],
+            scraped: ["https://example.com/post"],
             ragEntryIds: ["story_ai_documents:abc"],
           },
         ],
@@ -157,6 +158,9 @@ test("session snapshot keeps ragIds, recalled, searched, and ragEntryIds", () =>
   assert.deepEqual(snap.branches.story.messages[1].recalled, ["notes.md"]);
   assert.deepEqual(snap.branches.story.messages[1].searched, [
     "NVDA share price",
+  ]);
+  assert.deepEqual(snap.branches.story.messages[1].scraped, [
+    "https://example.com/post",
   ]);
   assert.deepEqual(snap.branches.story.messages[1].ragEntryIds, [
     "story_ai_documents:abc",

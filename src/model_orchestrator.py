@@ -32,6 +32,10 @@ _LIVE_QUERY = re.compile(
     r'|right\s+now|as\s+of\b|just\s+released'
     r'|latest\s+(version|release|news|price))'
 )
+# A bare URL in the query means the user supplied a page to read. The
+# search agent has no fetch tool, so auto-firing it on URL turns just
+# burns Tavily calls; the answering model's NEED_URL scrape handles these.
+_URL_QUERY = re.compile(r'https?://\S+', re.IGNORECASE)
 # Trivial queries that are pure greetings/farewells - never need web search.
 # Note: This uses fullmatch so "hi what's the stock price" does NOT match.
 _TRIVIAL_QUERY = re.compile(
@@ -268,6 +272,8 @@ class Orchestration():
             return agent
         return self.__llm['general']
 
+    # pylint: disable=too-many-return-statements,too-many-branches
+    # (trigger ladder: each rule either short-circuits or falls through)
     def requires_agent(self, meta_tags: list[RAGTag], documents)->bool:
         """True when this turn should run AgentExecutor (capped at 2)."""
         if not self.args.assistant_mode or self.__llm['agent'].model_name == 'None':
@@ -289,10 +295,27 @@ class Orchestration():
         # Agent previously invoked (get_messages recurses after the search)
         if documents.get('agent_ran', False):
             return False
-        # Explicit: \agent, Spur Agent toggle, or pre-processor search_internet
-        if documents.get('use_agent'):
+        # Follow-up round from _invoke_web_agent: the first search answered
+        # partially and the follow-up judge asked for one refined query.
+        if documents.get('agent_followup'):
             return True
+        # \agent command or the Spur Agent toggle set use_agent AND
+        # in_line_commands; the pre-processor's search_internet tag sets
+        # use_agent alone. Explicit requests always win.
+        commands = documents.get('in_line_commands') or []
+        explicit_agent = 'agent' in commands
+        if documents.get('use_agent'):
+            if explicit_agent or not _URL_QUERY.search(query):
+                return True
         if self.requires_sd(documents):
+            return False
+        # A user-supplied URL is the answering model's NEED_URL job — the
+        # search agent cannot read a page, so searching for the URL burns
+        # iterations and fails. Suppress the automatic triggers (live-query
+        # regex, low answer_confidence, tagger search_internet) and let the
+        # answering model choose NEED_URL / NEED_SEARCH instead. An explicit
+        # \agent request above still wins.
+        if _URL_QUERY.search(query) and not explicit_agent:
             return False
         # Trivial queries already handled above; check for live query indicators.
         if _LIVE_QUERY.search(query) and not (
@@ -308,7 +331,7 @@ class Orchestration():
                     f'<= threshold={self.args.distrust_confidence}',
                     style=f'color({self.args.color})', highlight=False)
             return True
-        if 'agent' in documents.get('in_line_commands', []):
+        if explicit_agent:
             return True
 
         return False

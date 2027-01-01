@@ -11,10 +11,13 @@ from langchain_core.prompts import (
 # ChatOptions is a type hint only — avoid importing chat_utils at module load.
 try:
     from .sd_client import has_generated_images
-    from .search_fetch import MAX_SEARCH_FETCHES
+    from .search_fetch import MAX_SEARCH_FETCHES, MAX_URL_FETCHES
 except ImportError:
     from sd_client import has_generated_images
-    from search_fetch import MAX_SEARCH_FETCHES
+    from search_fetch import MAX_SEARCH_FETCHES, MAX_URL_FETCHES
+
+# NEED_URL cookbook only when the user actually supplied a page address.
+_HAS_URL = re.compile(r'https?://\S+', re.IGNORECASE)
 
 FLAVORS = ('story', 'assistant')
 ROLES = ('pre_processor', 'heavy')
@@ -504,6 +507,7 @@ class PromptManager():
         human = self.slot('heavy', 'canon_human')
         gold_resume = bool(str(documents.get('gold_resume') or '').strip())
         search_resume = bool(str(documents.get('search_resume') or '').strip())
+        url_resume = bool(str(documents.get('url_resume') or '').strip())
         has_index = bool(documents.get('has_documents_index'))
         has_images = bool(
             documents.get('has_images') or documents.get('dynamic_images')
@@ -512,11 +516,14 @@ class PromptManager():
             int(documents.get('search_fetches') or 0)
             + int(documents.get('agent_calls') or 0)
         )
+        url_used = int(documents.get('url_fetches') or 0)
         parts: list[str] = []
         if gold_resume:
             parts.append(self.slot('heavy', 'resume'))
         if search_resume:
             parts.append(self.optional_slot('heavy', 'search_resume'))
+        if url_resume:
+            parts.append(self.optional_slot('heavy', 'url_resume'))
         parts.append(spine)
         if has_images:
             parts.append(self.optional_slot('heavy', 'images'))
@@ -524,10 +531,18 @@ class PromptManager():
             parts.append(self.slot('heavy', 'need_gold'))
         if not search_resume and search_used < MAX_SEARCH_FETCHES:
             parts.append(self.optional_slot('heavy', 'need_search'))
+        if (
+            not url_resume
+            and url_used < MAX_URL_FETCHES
+            and _HAS_URL.search(str(documents.get('user_query') or ''))
+        ):
+            parts.append(self.optional_slot('heavy', 'need_url'))
+        files_text = str(documents.get('dynamic_files') or '')
         searched = (
             search_used > 0
-            or 'WEB_SEARCH' in str(documents.get('dynamic_files') or '')
-            or 'AGENT_TOOL_RESULT' in str(documents.get('dynamic_files') or '')
+            or 'WEB_SEARCH' in files_text
+            or 'AGENT_TOOL_RESULT' in files_text
+            or 'URL_CONTENT' in files_text
         )
         if searched:
             parts.append(self.optional_slot('heavy', 'search'))

@@ -5,21 +5,24 @@ The answering model (after the pre-processor) may emit
 live lookup, injects WEB_SEARCH into FILES, and resumes — one history
 turn. Used when the tagger missed that the question needs the web.
 
-Also holds back ``<NEED_GOLD:…>`` in the same feed so ``<need_`` is not
-leaked while the tag is still incomplete.
+Also holds back ``<NEED_GOLD:…>``, ``<NEED_SEARCH:…>``, and
+``<NEED_URL:…>`` in the same feed so ``<need_`` is not leaked while the
+tag is still incomplete.
 """
 from __future__ import annotations
 
 import re
 
 MAX_SEARCH_FETCHES = 2
+MAX_URL_FETCHES = 2
 SEARCH_LIST_MAX = 40
 
 _GOLD_OPEN = '<need_gold:'
 _SEARCH_OPEN = '<need_search:'
+_URL_OPEN = '<need_url:'
 
 MID_LINE_RE = re.compile(
-    r'^[ \t]*<(NEED_GOLD|NEED_SEARCH):\s*([^>\n]+?)\s*>[ \t]*$',
+    r'^[ \t]*<(NEED_GOLD|NEED_SEARCH|NEED_URL):\s*([^>\n]+?)\s*>[ \t]*$',
     re.IGNORECASE,
 )
 
@@ -32,6 +35,11 @@ _SEARCH_PLACEHOLDERS = frozenset({
     'search-query', 'search_query', 'your-query', 'your_query',
     'yoursearch', 'question',
 })
+_URL_PLACEHOLDERS = frozenset({
+    'url', 'link', 'address', 'webpage', 'website', 'page', 'http',
+    'https', 'example', 'example-url', 'example_url',
+    'your-url', 'your_url',
+})
 
 
 def _clean(raw: str) -> str:
@@ -40,26 +48,36 @@ def _clean(raw: str) -> str:
 
 
 def _is_placeholder(kind: str, value: str) -> bool:
-    """True for cookbook tokens — not a real file or query."""
+    """True for cookbook tokens — not a real file, query, or URL."""
     raw = (value or '').strip().lower()
     if not raw:
         return True
-    names = _GOLD_PLACEHOLDERS if kind == 'gold' else _SEARCH_PLACEHOLDERS
+    names = {
+        'gold': _GOLD_PLACEHOLDERS,
+        'search': _SEARCH_PLACEHOLDERS,
+        'url': _URL_PLACEHOLDERS,
+    }[kind]
     if raw in names:
         return True
     if kind == 'gold':
         stem = raw.rsplit('.', 1)[0]
         return stem in names
+    if kind == 'url':
+        # A scrape tag must carry a real address, not a cookbook noun.
+        return not raw.startswith(('http://', 'https://'))
     return False
 
 
 def _own_line(line: str) -> tuple[str, str] | None:
-    """Return ``('gold'|'search', value)`` if this line is a real fetch tag."""
+    """Return ``('gold'|'search'|'url', value)`` if this line is a fetch tag."""
     match = MID_LINE_RE.match(line)
     if not match:
         return None
-    tag = match.group(1).lower()
-    kind = 'gold' if tag == 'need_gold' else 'search'
+    kind = {
+        'need_gold': 'gold',
+        'need_search': 'search',
+        'need_url': 'url',
+    }[match.group(1).lower()]
     value = _clean(match.group(2))
     if not value or _is_placeholder(kind, value):
         return None
@@ -74,7 +92,7 @@ def _might_become_mid_tag(line: str) -> bool:
     if stripped == '':
         return True
     lower = stripped.lower()
-    for open_tag in (_GOLD_OPEN, _SEARCH_OPEN):
+    for open_tag in (_GOLD_OPEN, _SEARCH_OPEN, _URL_OPEN):
         if not (open_tag.startswith(lower) or lower.startswith(open_tag)):
             continue
         close = lower.find('>')
@@ -94,6 +112,16 @@ def search_status(queries: list[str]) -> str:
     return 'Searching web…'
 
 
+def url_status(urls: list[str]) -> str:
+    """Reading page… [url] — list clipped to 40 chars."""
+    listed = ', '.join(str(u).strip() for u in urls if str(u).strip())
+    if len(listed) > SEARCH_LIST_MAX:
+        listed = listed[:SEARCH_LIST_MAX - 3].rstrip(' ,') + '...'
+    if listed:
+        return f'Reading page… [{listed}]'
+    return 'Reading page…'
+
+
 def take_need_search(text: str) -> tuple[str, str | None]:
     """Split ``(visible, query)``. Query is None when no own-line NEED_SEARCH."""
     if not text:
@@ -108,14 +136,28 @@ def take_need_search(text: str) -> tuple[str, str | None]:
     return text, None
 
 
+def take_need_url(text: str) -> tuple[str, str | None]:
+    """Split ``(visible, url)``. URL is None when no own-line NEED_URL."""
+    if not text:
+        return '', None
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        hit = _own_line(line)
+        if not hit or hit[0] != 'url':
+            continue
+        visible = '\n'.join(lines[:i] + lines[i + 1:]).rstrip()
+        return visible, hit[1]
+    return text, None
+
+
 class MidTurnFeed:
     """
     ### MidTurnFeed
 
-    Hold back an in-progress own-line ``<NEED_GOLD:file>`` or
-    ``<NEED_SEARCH:query>`` so the tag is not streamed. ``kind`` is
-    ``gold`` or ``search`` when complete; ``value`` is the filename or
-    query.
+    Hold back an in-progress own-line ``<NEED_GOLD:file>``,
+    ``<NEED_SEARCH:query>``, or ``<NEED_URL:url>`` so the tag is not
+    streamed. ``kind`` is ``gold``, ``search``, or ``url`` when
+    complete; ``value`` is the filename, query, or address.
 
     *Class init args:*
         .. code-block:: python
@@ -144,6 +186,11 @@ class MidTurnFeed:
     def query(self) -> str | None:
         """NEED_SEARCH query, else None."""
         return self.value if self.kind == 'search' else None
+
+    @property
+    def url(self) -> str | None:
+        """NEED_URL address, else None."""
+        return self.value if self.kind == 'url' else None
 
     def feed(self, chunk: str) -> tuple[str, bool]:
         """Return (safe_to_emit, tag_complete)."""

@@ -55,7 +55,13 @@ from chat import (
 from src.model_orchestrator import Orchestration
 from src.think_tags import ThinkFeed
 from src.gold_fetch import MAX_GOLD_FETCHES, recall_status
-from src.search_fetch import MidTurnFeed, MAX_SEARCH_FETCHES, search_status
+from src.search_fetch import (
+    MidTurnFeed,
+    MAX_SEARCH_FETCHES,
+    MAX_URL_FETCHES,
+    search_status,
+    url_status,
+)
 from src.attachment_store import list_attachments
 from src.video_pipeline import (
     VIDEO_MIMES, VideoConfig, VideoPipelineError, analysis_dir, analyze_video,
@@ -277,8 +283,9 @@ def _status_sse(
     message: str, model: str = '', route: str = '', context: int = 0,
     recalled: list[str] | None = None,
     searched: list[str] | None = None,
+    scraped: list[str] | None = None,
 ) -> bytes:
-    """status event; attach recalled names / search queries so Spur badges the turn."""
+    """status event; attach recalled names / search queries / page URLs so Spur badges the turn."""
     payload: dict[str, Any] = {
         'type': 'status',
         'message': message,
@@ -290,6 +297,8 @@ def _status_sse(
         payload['recalled'] = list(recalled)
     if searched:
         payload['searched'] = list(searched)
+    if scraped:
+        payload['scraped'] = list(scraped)
     return sse(payload).encode()
 
 
@@ -548,6 +557,8 @@ def session_payload(chat: Chat | None = None) -> dict[str, Any]:
                     row['recalled'] = list(m['recalled'])
                 if m.get('searched'):
                     row['searched'] = list(m['searched'])
+                if m.get('scraped'):
+                    row['scraped'] = list(m['scraped'])
                 if m.get('ragIds'):
                     row['ragIds'] = list(m['ragIds'])
                 if m.get('ragEntryIds'):
@@ -916,7 +927,7 @@ def _hydrate_attachments(vector_dir: str, attachments: list | None) -> list:
     return out
 
 
-def persist_turn(
+def persist_turn(  # pylint: disable=too-many-branches  # badge persistence is flat by design
     renderer,
     documents: dict,
     response: str,
@@ -927,6 +938,7 @@ def persist_turn(
     rag_ids: list | None = None,
     recalled: list | None = None,
     searched: list | None = None,
+    scraped: list | None = None,
 ) -> None:
     documents['llm_response'] = response
     documents['regenerate'] = bool(regenerate)
@@ -971,6 +983,8 @@ def persist_turn(
         extra['recalled'] = list(recalled)
     if searched:
         extra['searched'] = list(searched)
+    if scraped:
+        extra['scraped'] = list(scraped)
     generated = [
         rec for rec in (documents.get('generated_images') or [])
         if isinstance(rec, dict) and not rec.get('prior')
@@ -1967,9 +1981,9 @@ def _iter_sse_chunks(
 ) -> Iterator[bytes]:
     """Yield token/reasoning/status/usage SSE frames for one LLM stream.
 
-    If the model emits <NEED_GOLD:file> or <NEED_SEARCH:query>, fetch
-    that gold file / run a live lookup and resume in this same turn
-    (assistant mode, capped).
+    If the model emits <NEED_GOLD:file>, <NEED_SEARCH:query>, or
+    <NEED_URL:url>, fetch that gold file / run a live lookup / scrape
+    the page and resume in this same turn (assistant mode, capped).
     """
     _reset_renderer_think(renderer)
     started = time.time()
@@ -1981,8 +1995,10 @@ def _iter_sse_chunks(
     model = getattr(renderer.llm, 'model_name', '')
     fetches = 0
     searches = 0
+    urls = 0
     recalled: list[str] = []
     searched: list[str] = []
+    scraped: list[str] = []
     assistant = bool(getattr(renderer.opts, 'assistant_mode', False))
 
     def bump(count: int = 1) -> None:
@@ -2108,6 +2124,18 @@ def _iter_sse_chunks(
             searched.append(value)
             documents['search_resume'] = answer
             yield _status_sse(search_status(searched), recalled=recalled, searched=searched)
+        elif kind == 'url':
+            if urls >= MAX_URL_FETCHES:
+                break
+            if not renderer.run_need_url(documents, value):
+                break
+            urls += 1
+            scraped.append(value)
+            documents['url_resume'] = answer
+            yield _status_sse(
+                url_status(scraped), recalled=recalled, searched=searched,
+                scraped=scraped,
+            )
         else:
             break
         yield b':\n\n'
@@ -2148,6 +2176,7 @@ def _iter_sse_chunks(
         'finish_reason': getattr(renderer, 'last_finish_reason', ''),
         'recalled': list(recalled),
         'searched': list(searched),
+        'scraped': list(scraped),
     })
     yield sse({
         'type': 'usage',
@@ -2273,6 +2302,7 @@ async def api_chat(request: Request) -> StreamingResponse:
                     and not documents.get('no_context')):
                 recalled = list(stats.get('recalled') or [])
                 searched = list(stats.get('searched') or [])
+                scraped = list(stats.get('scraped') or [])
                 rag_ids = _rag_ids_for_turn(documents, body, recalled)
                 if rag_ids:
                     yield sse({'type': 'rag', 'ids': rag_ids}).encode()
@@ -2294,6 +2324,7 @@ async def api_chat(request: Request) -> StreamingResponse:
                     rag_ids=rag_ids,
                     recalled=recalled,
                     searched=searched,
+                    scraped=scraped,
                 )
             yield sse({'type': 'done'}).encode()
         except Exception as exc:  # pylint: disable=broad-exception-caught

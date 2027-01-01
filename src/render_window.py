@@ -6,6 +6,9 @@ import re
 import traceback
 from datetime import datetime
 from threading import Thread
+
+import requests
+from bs4 import BeautifulSoup
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.text import Text
@@ -44,7 +47,14 @@ from .sd_session import (
 from .think_tags import ThinkFeed, chunk_text, split_think
 from .sd_tools import make_sd_tools, seed_last_generated
 from .gold_fetch import MAX_GOLD_FETCHES, take_need_gold, recall_status
-from .search_fetch import MAX_SEARCH_FETCHES, take_need_search, search_status
+from .search_fetch import (
+    MAX_SEARCH_FETCHES,
+    MAX_URL_FETCHES,
+    search_status,
+    take_need_search,
+    take_need_url,
+    url_status,
+)
 from .prompt_progress import (
     PromptProgress, format_prompt_status, stop_inference, stream_chat,
 )
@@ -53,6 +63,34 @@ from .prompt_progress import (
 _STOCK_QUERY = re.compile(
     r'(?i)(stock\s*(price|quote)?|share\s*price|ticker\b|market\s*data)',
 )
+
+# NEED_URL scrape: drop chrome tags, keep article text only.
+_URL_STRIP_TAGS = (
+    'script', 'style', 'noscript', 'iframe', 'svg', 'form',
+    'nav', 'header', 'footer', 'aside',
+)
+_URL_TRUNCATE_CHARS = 8000
+_URL_HEADERS = {
+    'User-Agent': (
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+        'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+    ),
+}
+
+
+def _fetch_url_text(url: str) -> str:
+    """Fetch a page and return plain text only (BeautifulSoup, no HTML/markdown)."""
+    response = requests.get(url, timeout=20, headers=_URL_HEADERS)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.content, 'html.parser')
+    for tag in soup.find_all(_URL_STRIP_TAGS):
+        tag.decompose()
+    text = '\n'.join(
+        line.strip() for line in soup.get_text('\n').splitlines() if line.strip()
+    )
+    if len(text) > _URL_TRUNCATE_CHARS:
+        text = text[:_URL_TRUNCATE_CHARS].rstrip() + '\n…[text truncated]'
+    return text
 
 
 def _abort_llm_stream(stream) -> None:
@@ -683,11 +721,28 @@ class RenderWindow(PromptManager):
             documents['agent_error'] = '<AGENT_ERROR: TRUE>'
             return self.get_messages(meta_data, documents, polish=polish)
 
+        # AgentExecutor reports a max-iterations stop as a normal result, not
+        # an exception. The output carries no usable content (the agent never
+        # produced an answer), so treat it exactly like a failed lookup and
+        # skip the follow-up judge — a refined query would just repeat the
+        # same doomed run (e.g. searching for a URL it cannot open).
+        if 'max iterations' in str(result).lower():
+            documents['dynamic_files'] += (
+                f'\n=== WEB_SEARCH {label} ===\n'
+                'ERROR: Lookup failed.\n'
+                'INSTRUCTION: Tell the user you could not fetch current information '
+                'and cannot answer reliably without it. Do NOT fabricate or guess. '
+                'Do not mention tools, agents, or pipelines.\n\n'
+            )
+            documents['agent_error'] = '<AGENT_ERROR: TRUE>'
+            return self.get_messages(meta_data, documents, polish=polish)
+
         if call_n < MAX_AGENT_CALLS:
             follow = self._agent_followup_query(documents)
             if follow:
                 documents['agent_followup_query'] = follow
                 documents['agent_ran'] = False
+                documents['agent_followup'] = True
                 documents['use_agent'] = True
                 self.console.print(
                     f'Agent follow-up search: {follow}',
@@ -744,6 +799,43 @@ class RenderWindow(PromptManager):
                 'INSTRUCTION: Tell the user you could not fetch current information '
                 'and cannot answer reliably without it. Do NOT fabricate or guess. '
                 'Do not mention tools, agents, or pipelines.\n\n'
+            )
+            documents['agent_error'] = '<AGENT_ERROR: TRUE>'
+        return True
+
+    def run_need_url(self, documents: dict, url: str) -> bool:
+        """Page scrape for a NEED_URL tag. Assistant mode only.
+
+        Injects a URL_CONTENT block (text only, no HTML) into FILES and
+        marks the agent as already run so get_messages will not launch
+        AgentExecutor on resume.
+        """
+        if not self.opts.assistant_mode:
+            return False
+        target = (url or '').strip()
+        if not target.lower().startswith(('http://', 'https://')):
+            return False
+        used = int(documents.get('url_fetches') or 0)
+        if used >= MAX_URL_FETCHES:
+            return False
+        documents['url_fetches'] = used + 1
+        documents['agent_ran'] = True
+        documents.setdefault('dynamic_files', '')
+        label = f'({documents["url_fetches"]}/{MAX_URL_FETCHES})'
+        self._status('Reading page…')
+        try:
+            text = _fetch_url_text(target)
+            documents['dynamic_files'] += (
+                f'\n=== URL_CONTENT {label}: {target} ===\n{text}\n\n'
+            )
+        except Exception:  # pylint: disable=broad-exception-caught
+            documents['dynamic_files'] += (
+                f'\n=== URL_CONTENT {label}: {target} ===\n'
+                'ERROR: Could not fetch this page.\n'
+                'INSTRUCTION: Tell the user you could not open the page '
+                'and cannot answer reliably without it. Do NOT fabricate or '
+                'guess its contents. Do not mention tools, agents, or '
+                'pipelines.\n\n'
             )
             documents['agent_error'] = '<AGENT_ERROR: TRUE>'
         return True
@@ -1272,16 +1364,19 @@ class RenderWindow(PromptManager):
         self, assembled: str, documents: dict, meta_data, messages,
         footer_meta, color, live, inference_start, first_token_at,
     ) -> str:
-        """Fetch gold files / web searches the model asked for and continue."""
+        """Fetch gold files / web searches / pages the model asked for."""
         del messages
         if not self.opts.assistant_mode:
             visible, _ = take_need_gold(assembled)
             visible, _ = take_need_search(visible)
+            visible, _ = take_need_url(visible)
             return visible
         gold_n = 0
         search_n = 0
+        url_n = 0
         recalled: list[str] = []
         searched: list[str] = []
+        scraped: list[str] = []
         while True:
             visible, fname = take_need_gold(assembled)
             if fname and gold_n < MAX_GOLD_FETCHES:
@@ -1313,6 +1408,26 @@ class RenderWindow(PromptManager):
                 documents['search_resume'] = visible
                 self.renderable.response = Text(
                     search_status(searched), style=f'color({color}',
+                )
+                self.render_chat(live)
+                packed = self.get_messages(meta_data, documents)
+                more, later = self._consume_model_stream(
+                    packed, documents, footer_meta, color, live, inference_start,
+                )
+                if later and not first_token_at:
+                    first_token_at = later
+                assembled = (visible.rstrip() + '\n' + more).strip()
+                continue
+            visible, target = take_need_url(assembled)
+            assembled = visible
+            if target and url_n < MAX_URL_FETCHES:
+                if not self.run_need_url(documents, target):
+                    break
+                url_n += 1
+                scraped.append(target)
+                documents['url_resume'] = visible
+                self.renderable.response = Text(
+                    url_status(scraped), style=f'color({color}',
                 )
                 self.render_chat(live)
                 packed = self.get_messages(meta_data, documents)

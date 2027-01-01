@@ -32,6 +32,7 @@ type RemoteMessage = {
   notice?: string;
   recalled?: string[];
   searched?: string[];
+  scraped?: string[];
   ragIds?: string[];
   ragEntryIds?: string[];
 };
@@ -101,6 +102,7 @@ export function mergeMessages(local: Message[], remote: Message[]): Message[] {
         flags: l.flags ?? r.flags,
         recalled: l.recalled?.length ? l.recalled : r.recalled,
         searched: l.searched?.length ? l.searched : r.searched,
+        scraped: l.scraped?.length ? l.scraped : r.scraped,
         ragIds: l.ragIds?.length ? l.ragIds : r.ragIds,
         ragEntryIds: l.ragEntryIds?.length ? l.ragEntryIds : r.ragEntryIds,
       });
@@ -147,6 +149,7 @@ export function sessionToSnapshot(
       notice: m.notice || undefined,
       recalled: m.recalled?.length ? m.recalled : undefined,
       searched: m.searched?.length ? m.searched : undefined,
+      scraped: m.scraped?.length ? m.scraped : undefined,
       ragIds: m.ragIds?.length ? m.ragIds : undefined,
       ragEntryIds: m.ragEntryIds?.length ? m.ragEntryIds : undefined,
       createdAt: now,
