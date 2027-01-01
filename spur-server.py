@@ -1978,17 +1978,32 @@ def _reset_renderer_think(renderer) -> None:
 def _iter_sse_chunks(
     renderer, packed, documents: dict, stats: dict,
     route: str = '', context: int = 0, meta=None,
+    started=None,
 ) -> Iterator[bytes]:
     """Yield token/reasoning/status/usage SSE frames for one LLM stream.
 
     If the model emits <NEED_GOLD:file>, <NEED_SEARCH:query>, or
     <NEED_URL:url>, fetch that gold file / run a live lookup / scrape
     the page and resume in this same turn (assistant mode, capped).
+
+    `started` anchors the TTFT/generation clock at request receipt so the
+    persisted metrics match the client's wall-clock definition (send-click
+    to first token on screen — RAG, preprocessing, agent search and model
+    load all included). Callers that don't pass it keep the old
+    stream-relative behavior.
+
+    Mid-turn agent operations (gold fetch / NEED_SEARCH / NEED_URL) pause
+    the generation clock: their duration is accumulated in `paused` and
+    subtracted from `gen`, so Tok/s measures pure token-streaming time.
+    TTFT is unaffected (the agent op runs after the first token) and is
+    reported to the client via the `agentTime` field of the usage frame.
     """
     _reset_renderer_think(renderer)
-    started = time.time()
+    if started is None:
+        started = time.time()
     first = True
     ttft = 0.0
+    paused = 0.0  # seconds spent in mid-turn agent ops (excluded from gen)
     tokens = 0
     answer = ''
     reasoning = ''
@@ -2109,7 +2124,10 @@ def _iter_sse_chunks(
         if kind == 'gold':
             if fetches >= MAX_GOLD_FETCHES:
                 break
-            if not renderer.state.context.fetch_gold_file(documents, value):
+            _t0 = time.time()
+            ok = renderer.state.context.fetch_gold_file(documents, value)
+            paused += time.time() - _t0
+            if not ok:
                 break
             fetches += 1
             recalled.append(value)
@@ -2118,7 +2136,10 @@ def _iter_sse_chunks(
         elif kind == 'search':
             if searches >= MAX_SEARCH_FETCHES:
                 break
-            if not renderer.run_need_search(documents, value):
+            _t0 = time.time()
+            ok = renderer.run_need_search(documents, value)
+            paused += time.time() - _t0
+            if not ok:
                 break
             searches += 1
             searched.append(value)
@@ -2127,7 +2148,10 @@ def _iter_sse_chunks(
         elif kind == 'url':
             if urls >= MAX_URL_FETCHES:
                 break
-            if not renderer.run_need_url(documents, value):
+            _t0 = time.time()
+            ok = renderer.run_need_url(documents, value)
+            paused += time.time() - _t0
+            if not ok:
                 break
             urls += 1
             scraped.append(value)
@@ -2143,7 +2167,9 @@ def _iter_sse_chunks(
         model = getattr(renderer.llm, 'model_name', '') or model
         context = renderer.packed_prompt_tokens(packed)
         documents['prompt_tokens'] = context
-        first = True
+        # NOTE: `first` stays False across resumes — ttft must remain the
+        # first-token-of-turn value (tokens were already on screen before
+        # the agent op ran), not time-to-first-token of the last segment.
         yield _status_sse(
             format_prompt_status(0), model or '', route or '', context or 0,
             recalled,
@@ -2165,7 +2191,7 @@ def _iter_sse_chunks(
             ),
         }).encode()
 
-    gen = time.time() - started
+    gen = time.time() - started - paused
     stats.update({
         'answer': answer,
         'reasoning': reasoning,
@@ -2185,6 +2211,7 @@ def _iter_sse_chunks(
         'completionTokens': tokens,
         'tokenSavings': int(documents.get('token_savings') or 0),
         'ttft': ttft,
+        'agentTime': paused,
     }).encode()
 
 
@@ -2197,6 +2224,10 @@ async def api_chat(request: Request) -> StreamingResponse:
 
     async def generate() -> AsyncIterator[bytes]:
         """Yield SSE frames for this request body."""
+        # TTFT anchor: request receipt (user hit send). Everything before the
+        # first token — RAG, preprocessing, agent search, packing, model load —
+        # counts toward TTFT, matching the client's measurement in use-send.ts.
+        req_started = time.time()
         global _streams
         begin_generation()
         with _stream_lock:
@@ -2295,6 +2326,7 @@ async def api_chat(request: Request) -> StreamingResponse:
             async for frame in _aiter_sync(lambda: _iter_sse_chunks(
                 renderer, packed, documents, stats,
                 route=route, context=context, meta=meta,
+                started=req_started,
             ), request):
                 yield frame
             if ((stats.get('answer') or stats.get('reasoning')
