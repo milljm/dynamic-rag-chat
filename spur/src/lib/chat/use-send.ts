@@ -171,6 +171,7 @@ export function useSend() {
       let promptTokens = 0;
       let completionTokens = 0;
       let tokenSavings = 0;
+      let agentTime = 0; // mid-turn agent ops (server-measured), excluded from gen
       let model = "grok-4.5";
       let route = "";
       let context = 0;
@@ -250,6 +251,7 @@ export function useSend() {
               promptTokens = event.promptTokens;
               completionTokens = event.completionTokens;
               if (event.tokenSavings != null) tokenSavings = event.tokenSavings;
+              if (event.agentTime != null) agentTime = event.agentTime;
               model = event.model;
             } else if (event.type === "notice") {
               notice = event.message;
@@ -273,7 +275,10 @@ export function useSend() {
       } finally {
         // Land any pending frame, then write the authoritative final state.
         queue.flush();
-        const generationTime = (performance.now() - started) / 1000;
+        // Subtract server-measured agent time (NEED_SEARCH/NEED_URL/gold
+        // fetches) so Tok/s measures pure token-streaming time.
+        const generationTime =
+          (performance.now() - started) / 1000 - agentTime;
         const tokenCount = completionTokens || estimateTokens(content);
         const metrics: StreamMetrics = {
           model,
@@ -712,6 +717,7 @@ async function generateViaChatPy(
   let promptTokens = 0;
   let completionTokens = 0;
   let tokenSavings = 0;
+  let agentTime = 0; // mid-turn agent ops (server-measured), excluded from gen
   let model = "";
   let route = "";
   let context = 0;
@@ -847,6 +853,7 @@ async function generateViaChatPy(
           promptTokens = event.promptTokens;
           completionTokens = event.completionTokens;
           if (event.tokenSavings != null) tokenSavings = event.tokenSavings;
+          if (event.agentTime != null) agentTime = event.agentTime;
           model = event.model;
         } else if (event.type === "notice") {
           notice = event.message;
@@ -869,7 +876,9 @@ async function generateViaChatPy(
   } finally {
     // Land any pending frame, then write the authoritative final state.
     queue.flush();
-    const generationTime = (performance.now() - started) / 1000;
+    // Subtract server-measured agent time (NEED_SEARCH/NEED_URL/gold
+    // fetches) so Tok/s measures pure token-streaming time.
+    const generationTime = (performance.now() - started) / 1000 - agentTime;
     const tokenCount = completionTokens || estimateTokens(content);
     const ids = [...new Set([...ragIds, ...recalled])];
     useChatStore.getState().replaceMessage(
