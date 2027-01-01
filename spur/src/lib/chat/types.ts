@@ -57,6 +57,8 @@ export type Message = {
   recalled?: string[];
   /** Web queries run via NEED_SEARCH this turn. */
   searched?: string[];
+  /** Page URLs scraped via NEED_URL this turn. */
+  scraped?: string[];
   /** Gold/cabinet filenames used as RAG this turn (deletable from Documents). */
   ragIds?: string[];
   /** Turn-collection parent ids (`collection:id`) so rewind can purge them. */

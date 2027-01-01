@@ -12,8 +12,13 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
-from model_orchestrator import Orchestration, STORY_COMPLETION_CAP  # noqa: C0413
+from model_orchestrator import (  # noqa: C0413
+    MAX_AGENT_CALLS,
+    STORY_COMPLETION_CAP,
+    Orchestration,
+)
 from chat_utils import ChatOptions, RAGTag  # noqa: C0413
 
 
@@ -139,6 +144,122 @@ class CompletionBudgetTest(unittest.TestCase):
             Orchestration.completion_budget(stub, 'story'),
             STORY_COMPLETION_CAP,
         )
+
+
+def _orch() -> Orchestration:
+    """Bare Orchestration with just the attributes requires_agent touches."""
+    orch = Orchestration.__new__(Orchestration)
+    orch.args = MagicMock()
+    orch.args.assistant_mode = True
+    orch.args.distrust_confidence = 0.5
+    orch.args.debug = False
+    orch.console = MagicMock()
+    agent_llm = MagicMock()
+    agent_llm.model_name = 'test-agent'
+    setattr(orch, '_Orchestration__llm', {'agent': agent_llm})
+    return orch
+
+
+def _confidence_tags(value: float) -> list[RAGTag]:
+    return [RAGTag(tag='answer_confidence', content=str(value))]
+
+
+class UrlGuardTest(unittest.TestCase):
+    """A user-supplied URL suppresses the automatic agent triggers."""
+
+    def test_url_blocks_low_confidence_trigger(self):
+        orch = _orch()
+        documents = {'user_query': 'scrape https://github.com/org/repo/pull/9 please'}
+        self.assertFalse(orch.requires_agent(_confidence_tags(0.2), documents))
+
+    def test_url_blocks_live_query_trigger(self):
+        orch = _orch()
+        documents = {'user_query': 'latest release notes https://docs.dev/changelog'}
+        self.assertFalse(orch.requires_agent(_confidence_tags(1.0), documents))
+
+    def test_url_blocks_tagger_search_internet(self):
+        """Tagger search_internet sets use_agent alone — not explicit."""
+        orch = _orch()
+        documents = {
+            'user_query': 'what does https://example.com/post say',
+            'use_agent': True,
+        }
+        self.assertFalse(orch.requires_agent(_confidence_tags(0.3), documents))
+
+    def test_url_with_explicit_agent_still_runs(self):
+        """\\agent / Spur toggle set use_agent AND in_line_commands."""
+        orch = _orch()
+        documents = {
+            'user_query': 'search https://example.com/post',
+            'use_agent': True,
+            'in_line_commands': 'Meta: [agent]',
+        }
+        self.assertTrue(orch.requires_agent(_confidence_tags(0.9), documents))
+
+    def test_url_with_agent_command_list_still_runs(self):
+        orch = _orch()
+        documents = {
+            'user_query': '\\agent summarize https://example.com/post',
+            'use_agent': True,
+            'in_line_commands': ['agent'],
+        }
+        self.assertTrue(orch.requires_agent(_confidence_tags(0.9), documents))
+
+
+class AutoTriggerUnchangedTest(unittest.TestCase):
+    """No URL: the pre-existing triggers behave as before."""
+
+    def test_low_confidence_still_triggers(self):
+        orch = _orch()
+        documents = {'user_query': 'what is the weather in Tampa'}
+        self.assertTrue(orch.requires_agent(_confidence_tags(0.2), documents))
+
+    def test_live_query_still_triggers(self):
+        orch = _orch()
+        documents = {'user_query': 'NVDA share price right now'}
+        self.assertTrue(orch.requires_agent(_confidence_tags(1.0), documents))
+
+    def test_tagger_search_internet_still_triggers(self):
+        orch = _orch()
+        documents = {'user_query': 'who won the game last night', 'use_agent': True}
+        self.assertTrue(orch.requires_agent(_confidence_tags(0.9), documents))
+
+    def test_confident_stable_query_stays_off(self):
+        orch = _orch()
+        documents = {'user_query': 'explain recursion to me'}
+        self.assertFalse(orch.requires_agent(_confidence_tags(0.95), documents))
+
+    def test_trivial_query_stays_off(self):
+        orch = _orch()
+        documents = {'user_query': 'hi'}
+        self.assertFalse(orch.requires_agent(_confidence_tags(0.2), documents))
+
+    def test_agent_ran_blocks_rerun(self):
+        orch = _orch()
+        documents = {'user_query': 'weather today', 'agent_ran': True}
+        self.assertFalse(orch.requires_agent(_confidence_tags(0.2), documents))
+
+    def test_agent_call_cap_blocks_rerun(self):
+        orch = _orch()
+        documents = {'user_query': 'weather today', 'agent_calls': MAX_AGENT_CALLS}
+        self.assertFalse(orch.requires_agent(_confidence_tags(0.2), documents))
+
+
+class FollowupGateTest(unittest.TestCase):
+    """The follow-up round keeps its short-circuit regardless of URLs."""
+
+    def test_agent_followup_flag_runs_even_with_url(self):
+        orch = _orch()
+        documents = {
+            'user_query': 'https://example.com/post',
+            'agent_followup': True,
+        }
+        self.assertTrue(orch.requires_agent(_confidence_tags(0.9), documents))
+
+    def test_agent_followup_flag_runs_without_url(self):
+        orch = _orch()
+        documents = {'user_query': 'who won the game', 'agent_followup': True}
+        self.assertTrue(orch.requires_agent(_confidence_tags(0.9), documents))
 
 
 if __name__ == '__main__':

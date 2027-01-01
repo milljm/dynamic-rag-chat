@@ -719,6 +719,7 @@ async function generateViaChatPy(
   let recalling = false;
   let recalled: string[] = [];
   let searched: string[] = [];
+  let scraped: string[] = [];
   let ragIds: string[] = [];
   let attachments: Attachment[] = [];
   const think = { inThink: false, neverThink: false };
@@ -774,6 +775,7 @@ async function generateViaChatPy(
           recalling = /Recalling Documents?/i.test(event.message || "");
           if (event.recalled?.length) recalled = event.recalled;
           if (event.searched?.length) searched = event.searched;
+          if (event.scraped?.length) scraped = event.scraped;
           patch({
             status: event.message,
             streamingModel: recalling ? undefined : event.model || model || undefined,
@@ -781,6 +783,7 @@ async function generateViaChatPy(
             streamingContext: recalling ? undefined : event.context || context || undefined,
             recalled: recalled.length ? recalled : undefined,
             searched: searched.length ? searched : undefined,
+            scraped: scraped.length ? scraped : undefined,
           });
         } else if (event.type === "token") {
           if (first) {
@@ -884,6 +887,7 @@ async function generateViaChatPy(
         },
         ...(recalled.length ? { recalled } : {}),
         ...(searched.length ? { searched } : {}),
+        ...(scraped.length ? { scraped } : {}),
         ...(ids.length ? { ragIds: ids } : {}),
         ...(attachments.length ? { attachments } : {}),
         notice,

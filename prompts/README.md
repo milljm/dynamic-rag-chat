@@ -204,9 +204,12 @@ as `ooc_diagnostics`, rendered in `canon_human.md` under
 - `canon_system.md`, `canon_human.md` — the assistant spine.
 - `need_gold.md` — how to emit `<NEED_GOLD:file>` from `DOCUMENTS_INDEX`.
 - `need_search.md` — how to emit `<NEED_SEARCH:query>` for live facts.
+- `need_url.md` — how to emit `<NEED_URL:url>` for a page the user
+  supplied (composed only when USER_INPUT contains a URL).
 - `search.md` — this turn already ran a live lookup; the `WEB_SEARCH`
   block is the model's own knowledge.
 - `search_resume.md` — prepended on a `NEED_SEARCH` relaunch.
+- `url_resume.md` — prepended on a `NEED_URL` relaunch.
 - `resume.md` — prepended on a `NEED_GOLD` relaunch (cookbook omitted so
   the model does not copy the example tag).
 - `images.md` — pixels are attached this turn.

@@ -736,6 +736,7 @@ const MessageBubble = memo(function MessageBubble({
             context={message.streamingContext}
             recalled={message.recalled}
             searched={message.searched}
+            scraped={message.scraped}
           />
         ) : null}
         {message.metrics && !pending && (
@@ -776,6 +777,13 @@ const MessageBubble = memo(function MessageBubble({
               <FootStat tip={`Searched ${message.searched.join(", ")}`}>
                 <span className="ml-0.5 inline-flex items-center text-muted-foreground/40">
                   <Globe className="size-3" />
+                </span>
+              </FootStat>
+            ) : null}
+            {message.scraped?.length ? (
+              <FootStat tip={`Read ${message.scraped.join(", ")}`}>
+                <span className="ml-0.5 inline-flex items-center text-muted-foreground/40">
+                  <BookOpen className="size-3" />
                 </span>
               </FootStat>
             ) : null}
@@ -1014,6 +1022,18 @@ function SearchMark({ names }: { names?: string[] }) {
   );
 }
 
+function ReadMark({ names }: { names?: string[] }) {
+  if (!names?.length) return null;
+  return (
+    <span
+      className="ml-1.5 inline-flex items-center text-muted-foreground/40"
+      title={`Read ${names.join(", ")}`}
+    >
+      <BookOpen className="size-3" />
+    </span>
+  );
+}
+
 function splitPromptPct(label: string): { text: string; pct: string } {
   const match = label.match(/^(Processing Prompt…?)\s+([\d.]+%)\s*$/i);
   if (!match) return { text: label, pct: "" };
@@ -1027,6 +1047,7 @@ function StatusLine({
   context,
   recalled,
   searched,
+  scraped,
 }: {
   status?: string;
   model?: string;
@@ -1034,6 +1055,7 @@ function StatusLine({
   context?: number;
   recalled?: string[];
   searched?: string[];
+  scraped?: string[];
 }) {
   const label = status || "Processing Prompt…";
   const recall = label.match(/^(Recalling Documents?…?)\s*(\[.*\])?\s*$/i);
@@ -1063,6 +1085,7 @@ function StatusLine({
           {context ? ` ${fmtContext(context)}` : ""}
           <RecallMark names={recalled} />
           <SearchMark names={searched} />
+          <ReadMark names={scraped} />
         </span>
       ) : (
         <>
@@ -1073,6 +1096,7 @@ function StatusLine({
           ) : null}
           <RecallMark names={recalled} />
           <SearchMark names={searched} />
+          <ReadMark names={scraped} />
         </>
       )}
     </p>
